@@ -41,13 +41,13 @@ describe('Home in Spanish, through the same functions', () => {
     writeLangChoice('en')
     expect(usdcNotice(me([active]), { usdcCents: 0, low: false })).toEqual({
       title: 'Seed Vault wallet has no USDC',
-      lines: ['Your round-ups wait until you add some.'],
+      lines: ["Your round-ups are paid from this wallet's USDC."],
       topUp: true,
     })
     writeLangChoice('es')
     expect(usdcNotice(me([active]), { usdcCents: 0, low: false })).toEqual({
       title: 'La billetera Seed Vault no tiene USDC',
-      lines: ['Tus redondeos esperan hasta que agregues.'],
+      lines: ['Tus redondeos se pagan con el USDC de esta billetera.'],
       topUp: true,
     })
     expect(usdcNotice(me([active]), { usdcCents: 250, low: true })?.lines[0]).toBe(

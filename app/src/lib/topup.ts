@@ -37,6 +37,9 @@ export const TOPUP = {
   get waiting() { return t('wallet.waiting') },
   get checking() { return t('wallet.checking') },
   done: (cents: number) => t('topup.done', { amount: usdFromCents(cents) }),
+  /** Home's success card after a top-up lands (his notes 11-28: only the success, and an OK that closes it). */
+  landedTitle: (cents: number) => t('topup.landed.title', { amount: usdFromCents(cents) }),
+  get landedLine() { return t('topup.landed.line') },
   doneLink: (cents: number) => t('topup.doneLink', { amount: usdFromCents(cents) }),
   /** After the signature went out and no final answer came back: never "nothing moved". */
   get sent() { return t('topup.sent') },

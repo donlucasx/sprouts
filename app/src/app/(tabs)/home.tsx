@@ -129,6 +129,9 @@ export default function Home() {
   // R457: "Add money" is a Pro feature still to come; the greyed button explains itself on a tap instead of doing nothing
   const [addMoneyNote, setAddMoneyNote] = useState(false)
   const [sheetRow, setSheetRow] = useState<CoinRow | null>(null) // R564: the coin whose sheet is open
+  // 11-28 (his notes): a landed top-up turns the no-USDC card into one success card with OK; after OK the no-USDC card stays hidden
+  // until a read without it lands (Kimi scope 11-28 #3: the re-read can still be stale, and the card must not flash back)
+  const [toppedUp, setToppedUp] = useState<{ cents: number; dismissed: boolean } | null>(null)
   const [landed, setLanded] = useState(0) // R195: every landing here and every pull-to-refresh replays the can's wobble
   const now = new Date()
   const today = now.toDateString()
@@ -278,7 +281,13 @@ export default function Home() {
   const low = topUp.phoneCents === null ? lowUsdcLine(usdcCents, avg) : null
   const postLink = postLinkUsdc({ linked, phone: me.user.pubkey, usdcCents })
   // one top-up on screen: the linked card's Add USDC replaces the amber notice's
-  const notice = postLink?.topUp ? null : usdcNotice(me, { usdcCents, low: low !== null })
+  const usdcCard = postLink?.topUp ? null : usdcNotice(me, { usdcCents, low: low !== null })
+  const notice = toppedUp && usdcCard?.topUp ? null : usdcCard
+  // after OK: once a read lands without the no-USDC card, stop holding it back (a later empty wallet shows it again)
+  const usdcCardGone = !usdcCard?.topUp
+  useEffect(() => {
+    if (toppedUp?.dismissed && usdcCardGone) setToppedUp(null)
+  }, [toppedUp, usdcCardGone])
   const stopped = stoppedNotice(me)
   const noWallet = showLinkPrompt(me)
   // R96, R184 and R186: the one line and the can decided together, so they always agree; the can is in colour only while a bud waits.
@@ -368,6 +377,18 @@ export default function Home() {
           <Button title={t('home.ok')} kind="quiet" onPress={() => router.setParams({ linked: undefined })} style={{ alignSelf: 'flex-start' }} />
         </View>
       ) : null}
+      {toppedUp && !toppedUp.dismissed ? (
+        <View style={{ backgroundColor: colors.surface, borderColor: colors.accent, borderWidth: 1, borderRadius: radius.lg, borderCurve: 'continuous', padding: spacing.md, gap: spacing.sm }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
+            <MaterialCommunityIcons name="check-circle" size={20} color={colors.accentText} />
+            <ThemedText variant="heading" style={{ flex: 1, color: colors.accentText }}>
+              {TOPUP.landedTitle(toppedUp.cents)}
+            </ThemedText>
+          </View>
+          <ThemedText style={{ fontSize: 14, lineHeight: 20 }}>{TOPUP.landedLine}</ThemedText>
+          <Button title={t('home.ok')} kind="quiet" onPress={() => setToppedUp({ ...toppedUp, dismissed: true })} style={{ alignSelf: 'flex-start' }} />
+        </View>
+      ) : null}
       {notice ? (
         <View style={{ backgroundColor: colors.warningSurface, borderColor: colors.warning, borderWidth: 1, borderRadius: radius.lg, borderCurve: 'continuous', padding: spacing.md, gap: spacing.sm }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.sm }}>
@@ -381,7 +402,7 @@ export default function Home() {
               {line}
             </ThemedText>
           ))}
-          {notice.topUp ? <TopUpButton compact user={me.user.pubkey} cents={topUp.phoneCents ?? 500} done={TOPUP.done} offers={usdcRead?.topUpCents ?? null} sources={usdcRead?.topUpSources ?? null} unavailable={usdcRead?.topUpUnavailable ?? null} waiting={usdcPending} /> : null}
+          {notice.topUp ? <TopUpButton compact user={me.user.pubkey} cents={topUp.phoneCents ?? 500} done={TOPUP.done} onDone={(c) => setToppedUp({ cents: c, dismissed: false })} offers={usdcRead?.topUpCents ?? null} sources={usdcRead?.topUpSources ?? null} unavailable={usdcRead?.topUpUnavailable ?? null} waiting={usdcPending} /> : null}
         </View>
       ) : null}
       {stopped ? (

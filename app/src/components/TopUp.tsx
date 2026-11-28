@@ -29,7 +29,7 @@ import { useLang } from '@/i18n/useLang'
 /** 0.1.13 (his ruling 11-27, Kimi scope 11-27 #2): [Top up] and its line; the tap opens, in the same card, Use SKR / Use SOL (cheapest
  *  first by the server's ranking, each with its short line), the greyed ones with why, then Send USDC. A coin's tap shows its amounts and
  *  [Add $X of USDC]; Send USDC's shows the address and Copy. Link a wallet uses this same component. */
-export function TopUpButton({ user, cents: suggested, done, onDone, compact = false, offers = null, sources = null, unavailable = null, waiting = false }: { user: string; cents: number; done: (cents: number) => string; onDone?: () => void; compact?: boolean; offers?: readonly number[] | null; sources?: readonly TopUpSource[] | null; unavailable?: readonly TopUpUnavailable[] | null; waiting?: boolean }) {
+export function TopUpButton({ user, cents: suggested, done, onDone, compact = false, offers = null, sources = null, unavailable = null, waiting = false }: { user: string; cents: number; done: (cents: number) => string; onDone?: (cents: number) => void; compact?: boolean; offers?: readonly number[] | null; sources?: readonly TopUpSource[] | null; unavailable?: readonly TopUpUnavailable[] | null; waiting?: boolean }) {
   useLang()
   const { colors } = useTheme()
   const [open, setOpen] = useState(!compact)
@@ -76,7 +76,7 @@ export function TopUpButton({ user, cents: suggested, done, onDone, compact = fa
       setLine(outcome === 'confirmed' ? { text: done(cents), error: false } : { text: TOPUP.sent, error: false })
       if (outcome === 'confirmed') {
         setLanded(true)
-        onDone?.()
+        onDone?.(cents)
       }
     } catch (e) {
       setLine({ text: e instanceof TopUpFailed ? e.message : TOPUP.failedBefore, error: true })

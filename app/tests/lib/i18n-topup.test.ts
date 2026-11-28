@@ -29,7 +29,7 @@ describe('top-up: the no-USDC card (his ruling 11-27)', () => {
     expect(TOPUP.button(1_000)).toBe('Add $10 of USDC')
     expect(TOPUP.copy).toBe('Copy')
     expect(t('home.usdc.zero.mine')).toBe('Seed Vault wallet has no USDC')
-    expect(t('home.usdc.zero.line')).toBe('Your round-ups wait until you add some.')
+    expect(t('home.usdc.zero.line')).toBe("Your round-ups are paid from this wallet's USDC.")
     expect('topup.fee' in en).toBe(false)
   })
   it('Spanish: billetera, swap, Agregar; the existing title kept; no "jardín" (a top-up lands in the wallet, not the garden)', () => {
@@ -45,7 +45,7 @@ describe('top-up: the no-USDC card (his ruling 11-27)', () => {
     expect(TOPUP.button(1_000)).toBe('Agregar $10 en USDC')
     expect(TOPUP.copy).toBe('Copiar')
     expect(t('home.usdc.zero.mine')).toBe('La billetera Seed Vault no tiene USDC')
-    expect(t('home.usdc.zero.line')).toBe('Tus redondeos esperan hasta que agregues.')
+    expect(t('home.usdc.zero.line')).toBe('Tus redondeos se pagan con el USDC de esta billetera.')
     expect(TOPUP.done(550)).toBe('Tu billetera ahora tiene $5,50 más en USDC. Sprouts vuelve a plantar en la próxima plantación diaria.')
     expect(TOPUP.back).toBe('Volver')
     const lines = [TOPUP.open, TOPUP.disclaimer, TOPUP.coinTitle('SOL'), TOPUP.coinLine('SOL'), TOPUP.send, TOPUP.sendLine, TOPUP.greyed('SOL', 'none_here'), TOPUP.greyed('SKR', 'not_enough'), TOPUP.button(500), TOPUP.copy, TOPUP.done(500), TOPUP.doneLink(500), TOPUP.otherWallet('W111...xyz9')]
@@ -112,5 +112,20 @@ describe("Home's Terms lines and the app's own error lines", () => {
     writeLangChoice('es')
     expect(apiUnanswered()).toBe('Sprouts no respondió. Revisa tu jardín en un minuto.')
     expect(requestFailed(404)).toBe('La solicitud falló (404).')
+  })
+})
+
+describe("top-up: Home's success card (his notes 11-28)", () => {
+  it('English and Spanish: the amount in the title, the next-run line, no "plant"', async () => {
+    const { TOPUP } = await import('@/lib/topup')
+    const { writeLangChoice } = await import('@/i18n')
+    writeLangChoice('en')
+    expect(TOPUP.landedTitle(500)).toBe('Added $5.00 of USDC')
+    expect(TOPUP.landedLine).toBe('Your round-ups start again at the next daily run.')
+    writeLangChoice('es')
+    expect(TOPUP.landedTitle(500)).toBe('Agregaste $5,00 en USDC')
+    expect(TOPUP.landedLine).toBe('Tus redondeos vuelven a empezar en la próxima ronda diaria.')
+    writeLangChoice('auto')
+    for (const s of [TOPUP.landedLine]) expect(s.toLowerCase()).not.toMatch(/plant/)
   })
 })
