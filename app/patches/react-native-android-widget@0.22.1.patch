@@ -1,24 +1,90 @@
+diff --git a/android/src/main/java/com/reactnativeandroidwidget/RNWidgetJsCommunication.java b/android/src/main/java/com/reactnativeandroidwidget/RNWidgetJsCommunication.java
+index fc4ee8664a27e0b25eef1f2d515b8a1e920a080b..89c47480e94b01dfe9ba6884f07efcee89cf87c1 100644
+--- a/android/src/main/java/com/reactnativeandroidwidget/RNWidgetJsCommunication.java
++++ b/android/src/main/java/com/reactnativeandroidwidget/RNWidgetJsCommunication.java
+@@ -67,6 +67,7 @@ public class RNWidgetJsCommunication {
+     }
+ 
+     protected static Data buildData(Context context, String widgetName, int widgetId, String widgetAction, Data additionalData) {
++        RNWidgetUtil.logSize(context, widgetId, "background " + widgetAction); // Sprouts patch 11-28: the size the worker will use is frozen here
+         return new Data.Builder()
+             .putString("widgetName", widgetName)
+             .putInt("widgetId", widgetId)
 diff --git a/android/src/main/java/com/reactnativeandroidwidget/RNWidgetUtil.java b/android/src/main/java/com/reactnativeandroidwidget/RNWidgetUtil.java
-index a057c09736ee40464ca7d9d618079114bdd5518c..fc02254d692559781316613ba3e040550445333a 100644
+index a057c09736ee40464ca7d9d618079114bdd5518c..9fd9f0eaaa9867ba005ed33bcb42eebe4c03c6ea 100644
 --- a/android/src/main/java/com/reactnativeandroidwidget/RNWidgetUtil.java
 +++ b/android/src/main/java/com/reactnativeandroidwidget/RNWidgetUtil.java
-@@ -18,7 +18,8 @@ import java.util.List;
+@@ -17,8 +17,55 @@ import com.facebook.react.bridge.WritableMap;
+ import java.util.List;
  
  public class RNWidgetUtil {
++    // Sprouts patch 11-28: a background redraw (wifi reconnect) read a stale LANDSCAPE Configuration in the widget's process and drew the
++    // landscape pair (wide + short) = a one-row pill in a 3x2 cell; the app's foreground redraw was right. Portrait now comes from the REAL
++    // display (current rotation), the Configuration only when no display is available. (11-27 patch: UNDEFINED never meant landscape.)
++    public static boolean portraitFrom(int configOrientation, int displayW, int displayH) {
++        if (displayW > 0 && displayH > 0) return displayW <= displayH;
++        return configOrientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE;
++    }
++
++    private static int[] displaySize(Context context) {
++        try {
++            android.hardware.display.DisplayManager dm = (android.hardware.display.DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
++            android.view.Display d = dm == null ? null : dm.getDisplay(android.view.Display.DEFAULT_DISPLAY);
++            if (d == null) return new int[] { 0, 0, -1 };
++            DisplayMetrics m = new DisplayMetrics();
++            d.getRealMetrics(m);
++            return new int[] { m.widthPixels, m.heightPixels, d.getRotation() };
++        } catch (Exception e) {
++            return new int[] { 0, 0, -1 };
++        }
++    }
++
++    public static boolean isPortrait(Context context) {
++        int[] d = displaySize(context);
++        return portraitFrom(context.getResources().getConfiguration().orientation, d[0], d[1]);
++    }
++
++    /** One line per size read where it gets frozen (background work) or drawn (foreground), so a repro gives numbers. */
++    public static void logSize(Context context, int widgetId, String where) {
++        try {
++            android.content.res.Configuration c = context.getResources().getConfiguration();
++            int[] d = displaySize(context);
++            android.os.Bundle o = AppWidgetManager.getInstance(context).getAppWidgetOptions(widgetId);
++            int sizes = -1;
++            if (android.os.Build.VERSION.SDK_INT >= 31) {
++                java.util.ArrayList<?> l = o.getParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES);
++                sizes = l == null ? 0 : l.size();
++            }
++            android.util.Log.i("SproutsWidget", where + " id=" + widgetId + " cfgOrient=" + c.orientation + " cfgDp=" + c.screenWidthDp + "x" + c.screenHeightDp
++                + " dpi=" + c.densityDpi + " display=" + d[0] + "x" + d[1] + " rot=" + d[2]
++                + " minW=" + o.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0) + " maxW=" + o.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 0)
++                + " minH=" + o.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) + " maxH=" + o.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0)
++                + " sizes=" + sizes + " portrait=" + isPortrait(context) + " chosen=" + getWidgetWidth(context, widgetId) + "x" + getWidgetHeight(context, widgetId));
++        } catch (Exception e) {
++            android.util.Log.w("SproutsWidget", "logSize failed: " + e);
++        }
++    }
++
      public static int getWidgetWidth(Context context, int widgetId) {
 -        boolean isPortrait = context.getResources().getConfiguration().orientation == ORIENTATION_PORTRAIT;
-+        // Sprouts patch 11-27: a background wake can report ORIENTATION_UNDEFINED; only LANDSCAPE means landscape (the Seeker home is portrait)
-+        boolean isPortrait = context.getResources().getConfiguration().orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE;
++        boolean isPortrait = isPortrait(context);
          if (isPortrait) {
              return getWidgetSizeInDp(context, widgetId, AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH);
          } else {
-@@ -27,7 +28,8 @@ public class RNWidgetUtil {
+@@ -27,7 +74,7 @@ public class RNWidgetUtil {
      }
  
      public static int getWidgetHeight(Context context, int widgetId) {
 -        boolean isPortrait = context.getResources().getConfiguration().orientation == ORIENTATION_PORTRAIT;
-+        // Sprouts patch 11-27: a background wake can report ORIENTATION_UNDEFINED; only LANDSCAPE means landscape (the Seeker home is portrait)
-+        boolean isPortrait = context.getResources().getConfiguration().orientation != android.content.res.Configuration.ORIENTATION_LANDSCAPE;
++        boolean isPortrait = isPortrait(context);
          if (isPortrait) {
              return getWidgetSizeInDp(context, widgetId, AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT);
          } else {
+@@ -56,6 +103,7 @@ public class RNWidgetUtil {
+         for (int id : widgetIds) {
+             WritableMap widgetMap = Arguments.createMap();
+             widgetMap.putString("widgetName", widgetName);
++            logSize(context, id, "foreground");
+             widgetMap.putInt("widgetId", id);
+             widgetMap.putInt("height", getWidgetHeight(context, id));
+             widgetMap.putInt("width", getWidgetWidth(context, id));
