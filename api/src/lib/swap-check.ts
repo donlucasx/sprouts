@@ -66,7 +66,7 @@ export type SwapCheckReads = {
  * delivered and the chain check said no then; `unpriced` delivered with no price; `no_trace` never delivered, or dropped by a routine
  * skip that writes nothing; `unknown` the events could not be read.
  */
-export type MissedSwap = { wallet: string; sig: string; ts: string; roundupCents: number; reason?: string };
+export type MissedSwap = { wallet: string; sig: string; ts: string; roundupCents: number; reason?: string; autoBooked?: boolean };
 /** Why the unbooked swaps the check read were (rightly) not booked: bookSwap's own filters, counted per run (Kimi 6). */
 export type SkipCounts = { puller: number; top_up: number; refused: number; not_this_wallet: number };
 export type UncheckedWallet = { wallet: string; why: "page_cap" | "read_error" | "partial_read" | "price_unavailable" };
@@ -127,9 +127,16 @@ function dryRepo(repo: Repo, record: (s: Parameters<Repo["insertSwap"]>[0]) => v
   });
 }
 
+/** A miss's key as annotateMissReasons and the record carry it: short wallet + 8-char signature. */
+export const missKey = (wallet: string, sig: string) => `${wallet}:${sig}`;
+export type MissRow = Parameters<Repo["insertSwap"]>[0];
+
 export async function checkMissedSwaps(a: {
   repo: Repo;
   now: Date;
+  /** 11-29 (Helius outage, auto-book): receives each miss's full would-be swaps row (after bookSwap's filters, the chain check and
+   *  pricing), keyed by missKey(short(wallet), sig8). The check itself still writes nothing. */
+  onMissRow?: (key: string, row: MissRow) => void;
   reads: SwapCheckReads;
   exclude: Set<string>;
   /** No wallet is started at or past this (clock ms). */
@@ -246,6 +253,7 @@ async function runCheck(a: Parameters<typeof checkMissedSwaps>[0], out: SwapChec
         // No price: the check cannot tell whether this is a miss, so the wallet is reported, not counted checked.
         if (!res.booked && res.unpriced) throw new Partial("price_unavailable");
         const s = inserted as Parameters<Repo["insertSwap"]>[0] | null;
+        if (s && s.walletPubkey === w.pubkey) a.onMissRow?.(missKey(short(w.pubkey), tx.signature.slice(0, 8)), s);
         if (s && s.walletPubkey === w.pubkey) found.push({ wallet: short(w.pubkey), sig: tx.signature.slice(0, 8), ts: `${new Date(tx.timestamp * 1000).toISOString().slice(0, 16)}Z`, roundupCents: s.roundupCents });
         else if (topUp) skipped.top_up++;
         else if (!res.booked && res.refused) skipped.refused++;
@@ -319,4 +327,44 @@ export async function realSwapCheckReads(): Promise<SwapCheckReads> {
     stockMints,
     puller: (await pullerSigner()).address,
   };
+}
+
+/**
+ * TEMPORARY (11-29, owner ruling "Auto-book from the daily check"; Kimi scope 11-29): Helius stopped delivering for webhook addresses
+ * added after ~11-27 21:00 UTC, so the check books its "no_trace" misses itself: the same rows the manual credit script writes (bookSwap
+ * with the chain check and today's price). Only no_trace: a refused, unpriced or unknown miss is never booked here. Insert-once on the
+ * signature, so a late webhook delivery, a manual credit or a re-run books nothing twice. Set to false (and remove) once Helius delivers.
+ */
+export const AUTO_BOOK_NO_TRACE = true;
+export const AUTO_BOOK_CONCURRENCY = 8;
+
+export type AutoBooked = { n: number; cents: number; skipped: number; leftForNextRun: number };
+
+/** Books the no_trace misses from `rows`; stops starting inserts at `stopAtMs` (leftovers are found again by the next run). */
+export async function autoBookNoTrace(a: { repo: Repo; missed: MissedSwap[]; rows: ReadonlyMap<string, MissRow>; stopAtMs: number; clock?: () => number; log?: (line: string) => void }): Promise<{ booked: Set<string>; summary: AutoBooked }> {
+  const clock = a.clock ?? Date.now;
+  const todo = a.missed.filter((m) => m.reason === "no_trace" && a.rows.has(missKey(m.wallet, m.sig)));
+  const booked = new Set<string>();
+  const summary: AutoBooked = { n: 0, cents: 0, skipped: 0, leftForNextRun: 0 };
+  let next = 0;
+  const worker = async () => {
+    while (next < todo.length) {
+      const m = todo[next++];
+      if (clock() >= a.stopAtMs) { summary.leftForNextRun++; continue; }
+      const row = a.rows.get(missKey(m.wallet, m.sig))!;
+      try {
+        if (await a.repo.insertSwap(row)) {
+          booked.add(missKey(m.wallet, m.sig));
+          summary.n++;
+          summary.cents += row.roundupCents;
+          a.log?.(`swap check: auto-booked ${m.sig} on ${m.wallet}: ${row.roundupCents}c`);
+        } else summary.skipped++;   // already booked (late webhook, manual credit, re-run)
+      } catch (e) {
+        summary.skipped++;
+        a.log?.(`swap check: auto-book failed ${m.sig} on ${m.wallet}: ${e instanceof Error ? e.message.slice(0, 120) : "error"}`);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(AUTO_BOOK_CONCURRENCY, todo.length) }, worker));
+  return { booked, summary };
 }

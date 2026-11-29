@@ -151,3 +151,30 @@ describe("GET /api/cron/swap-check", () => {
     }
   });
 });
+
+describe("TEMPORARY auto-book of no_trace misses (11-29 Helius outage; Kimi scope 11-29)", () => {
+  const row = (sig: string, cents: number) => ({ signature: sig, walletPubkey: "5t9YWALLETFULLKEY0000000000000000000000000J9t", ts: new Date("2026-11-27T09:14:00Z"), inMint: "A", inAmount: "1", outMint: "B", outAmount: "1", usdSizeCents: 1000, class: "swap", roundupCents: cents }) as never;
+  it("books a no_trace miss from the check's own row, records autoBooked, marks the miss", async () => {
+    swapCheckMock.mockImplementation(async (a: any) => { a.onMissRow?.("5t9Y…J9t:44gdAAAA", row("44gdAAAAFULLSIGNATURE", 66)); return record([MISS]); });
+    expect((await get()).status).toBe(200);
+    expect([...repo.swaps.keys()]).toContain("44gdAAAAFULLSIGNATURE");
+    const rec: any = repo.swapCheckRuns.get(dayOf(new Date()))?.summary;
+    expect(rec.swapCheck.autoBooked).toEqual({ n: 1, cents: 66, skipped: 0, leftForNextRun: 0 });
+    expect(rec.swapCheck.missed[0]).toMatchObject({ sig: "44gdAAAA", reason: "no_trace", autoBooked: true });
+  });
+  it("never books a miss the webhook refused or could not price", async () => {
+    await repo.addEvent({ kind: "swap_refused", userPubkey: null, walletPubkey: "5t9YWALLETFULLKEY0000000000000000000000000J9t", detail: { sig: "44gdAAAA", reason: "too_old" } });
+    swapCheckMock.mockImplementation(async (a: any) => { a.onMissRow?.("5t9Y…J9t:44gdAAAA", row("44gdAAAAFULLSIGNATURE", 66)); return record([MISS]); });
+    await get();
+    expect(repo.swaps.has("44gdAAAAFULLSIGNATURE")).toBe(false);
+    const rec: any = repo.swapCheckRuns.get(dayOf(new Date()))?.summary;
+    expect(rec.swapCheck.autoBooked.n).toBe(0);
+  });
+  it("an already-booked signature (late webhook, manual credit) is skipped, not counted", async () => {
+    await repo.insertSwap(row("44gdAAAAFULLSIGNATURE", 66));
+    swapCheckMock.mockImplementation(async (a: any) => { a.onMissRow?.("5t9Y…J9t:44gdAAAA", row("44gdAAAAFULLSIGNATURE", 66)); return record([MISS]); });
+    await get();
+    const rec: any = repo.swapCheckRuns.get(dayOf(new Date()))?.summary;
+    expect(rec.swapCheck.autoBooked).toEqual({ n: 0, cents: 0, skipped: 1, leftForNextRun: 0 });
+  });
+});
