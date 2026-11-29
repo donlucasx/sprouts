@@ -5,7 +5,7 @@ import { z } from "zod";
 import { address, type Address } from "@solana/kit";
 import { getRepo } from "@/db/repo";
 import { clientIp, rateLimited } from "@/lib/auth-guard";
-import { buildRevokeIxs, readDelegation } from "@/lib/subscriptions";
+import { buildRevokePlan, readDelegation } from "@/lib/subscriptions";
 import { verifyPostedTransaction } from "@/lib/verify-tx";
 import { buildUserTransaction, sendPosted, waitConfirmed, settleUnconfirmed, STILL_WAITING } from "@/lib/user-tx";
 import { SUBSCRIPTIONS_PROGRAM } from "@/lib/constants";
@@ -40,7 +40,10 @@ async function getHandler(request: Request, ctx: { params: Promise<{ wallet: str
   if (rateLimited(`revoke-ip:${clientIp(request)}`, 20) || rateLimited(`revoke:${wallet}`)) return apiError("rate_limited", { error: "Too many requests. Try again in a minute." }, { status: 429 }, lang);
   const row = await (await getRepo()).getWallet(wallet);
   if (!row || row.status === "revoked") return NextResponse.json({ transaction: null });
-  const transaction = await buildUserTransaction(wallet, await buildRevokeIxs({ delegator: wallet, delegationPda: address(row.delegationPda) }));
+  // S-JK67 (11-29): the shared USDC authority is closed only when no other app's delegation uses it (buildRevokePlan)
+  const plan = await buildRevokePlan({ delegator: wallet, delegationPda: address(row.delegationPda) });
+  console.info(`[revoke] plan authority=${plan.authority} others=${plan.others}`);
+  const transaction = await buildUserTransaction(wallet, plan.ixs);
   return NextResponse.json({ transaction });
 }
 

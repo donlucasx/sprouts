@@ -11,6 +11,8 @@ import {
   fetchMaybeRecurringDelegation,
   fetchMaybeSubscriptionAuthority,
   UNKNOWN_INIT_ID,
+  fetchDelegationsByDelegator,
+  type Delegation,
 } from "@solana/subscriptions";
 import { USDC_MINT } from "./constants";
 import { rpc } from "./rpc";
@@ -132,13 +134,48 @@ export function buildRevokeDelegationIx(a: { delegator: Address; delegationPda: 
   return getRevokeDelegationOverlayInstruction({ authority: createNoopSigner(a.delegator), delegationAccount: a.delegationPda });
 }
 
-/** Revoke everything: close the delegation (rent back to the wallet), then remove the program's delegate and close the authority. */
-export async function buildRevokeIxs(a: { delegator: Address; delegationPda: Address }): Promise<Instruction[]> {
+/**
+ * Other apps' delegations that ride the same (wallet, USDC) subscription authority as Sprouts (S-JK67, 11-29; Kimi scope 11-29). The
+ * authority is ONE u64::MAX delegate per wallet and mint, shared by every app on this program; closing it ends every app's allowance.
+ * Counted: any delegation that is not Sprouts' and names this authority or the USDC mint, live, expired or at a zero limit alike (keeping
+ * the authority for them is harmless; closing it strands them). A subscription-kind delegation has no mint in its terms, so it counts.
+ */
+export function othersOnUsdcAuthority(list: readonly Delegation[], ownPda: Address, usdcAuthority: Address): Delegation[] {
+  return list.filter((d) => d.address !== ownPda && (d.kind === "subscription" || d.data.subscriptionAuthority === usdcAuthority || d.data.mint === USDC_MINT));
+}
+
+export type RevokePlan = { ixs: Instruction[]; authority: "closed" | "kept_for_others" | "kept_list_failed"; others: number };
+
+/**
+ * Sprouts' revoke ends Sprouts' access only (S-JK67, 11-29): close Sprouts' delegation (rent back to the wallet) and, ONLY when no other
+ * app's delegation uses the wallet's USDC authority, also remove the program's delegate and close the authority (the full cleanup as
+ * before). If the wallet's delegations can't be listed, the authority stays: Sprouts can no longer pull (its delegation is closed) and a
+ * left-over approval moves nothing without a delegation the wallet signed, while closing it could cut off another app. The listing is
+ * read at build time; an app that links in the seconds before the wallet signs is not seen (accepted).
+ */
+export async function buildRevokePlan(a: { delegator: Address; delegationPda: Address; list?: (wallet: Address) => Promise<readonly Delegation[]> }): Promise<RevokePlan> {
   const authority = createNoopSigner(a.delegator);
-  return [
-    getRevokeDelegationOverlayInstruction({ authority, delegationAccount: a.delegationPda }),
-    await getRevokeSubscriptionAuthorityOverlayInstructionAsync({ user: authority, tokenMint: USDC_MINT, tokenProgram: TOKEN_PROGRAM_ADDRESS }),
-  ];
+  const own = getRevokeDelegationOverlayInstruction({ authority, delegationAccount: a.delegationPda });
+  let others: Delegation[];
+  try {
+    const [usdcAuthority] = await findSubscriptionAuthorityPda({ user: a.delegator, tokenMint: USDC_MINT });
+    const list = await (a.list ?? ((w: Address) => fetchDelegationsByDelegator(rpc() as never, w)))(a.delegator);
+    others = othersOnUsdcAuthority(list, a.delegationPda, usdcAuthority);
+  } catch (e) {
+    console.warn(`[revoke] authority kept: listing the wallet's delegations failed (${e instanceof Error ? e.message : String(e)})`);
+    return { ixs: [own], authority: "kept_list_failed", others: 0 };
+  }
+  if (others.length > 0) return { ixs: [own], authority: "kept_for_others", others: others.length };
+  return {
+    ixs: [own, await getRevokeSubscriptionAuthorityOverlayInstructionAsync({ user: authority, tokenMint: USDC_MINT, tokenProgram: TOKEN_PROGRAM_ADDRESS })],
+    authority: "closed",
+    others: 0,
+  };
+}
+
+/** The revoke's instructions (buildRevokePlan's). */
+export async function buildRevokeIxs(a: { delegator: Address; delegationPda: Address }): Promise<Instruction[]> {
+  return (await buildRevokePlan(a)).ixs;
 }
 
 /** delegator / delegatee / expiryTs: from the account's header and terms when it exists (the re-link confirm binds them); absent otherwise. */
