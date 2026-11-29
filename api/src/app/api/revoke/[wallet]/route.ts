@@ -6,6 +6,8 @@ import { address, type Address } from "@solana/kit";
 import { getRepo } from "@/db/repo";
 import { clientIp, rateLimited } from "@/lib/auth-guard";
 import { buildRevokePlan, readDelegation } from "@/lib/subscriptions";
+import { pullerSigner } from "@/lib/puller";
+import { leashPda } from "@/lib/leash";
 import { verifyPostedTransaction } from "@/lib/verify-tx";
 import { buildUserTransaction, sendPosted, waitConfirmed, settleUnconfirmed, STILL_WAITING } from "@/lib/user-tx";
 import { SUBSCRIPTIONS_PROGRAM } from "@/lib/constants";
@@ -41,7 +43,10 @@ async function getHandler(request: Request, ctx: { params: Promise<{ wallet: str
   const row = await (await getRepo()).getWallet(wallet);
   if (!row || row.status === "revoked") return NextResponse.json({ transaction: null });
   // S-JK67 (11-29): the shared USDC authority is closed only when no other app's delegation uses it (buildRevokePlan)
-  const plan = await buildRevokePlan({ delegator: wallet, delegationPda: address(row.delegationPda) });
+  // Sprouts' own delegatees (the puller, pre-leash; this wallet's leash PDA): any leftover Sprouts delegation is revoked too, never counted as another app
+  const puller = await pullerSigner().then((p) => p.address, () => null); // no key here = no pre-leash delegatee to match (tests)
+  const sproutsDelegatees = [...(puller ? [puller] : []), await leashPda(wallet, address(row.userPubkey))];
+  const plan = await buildRevokePlan({ delegator: wallet, delegationPda: address(row.delegationPda), sproutsDelegatees });
   console.info(`[revoke] plan authority=${plan.authority} others=${plan.others}`);
   const transaction = await buildUserTransaction(wallet, plan.ixs);
   return NextResponse.json({ transaction });

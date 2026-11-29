@@ -140,8 +140,13 @@ export function buildRevokeDelegationIx(a: { delegator: Address; delegationPda: 
  * Counted: any delegation that is not Sprouts' and names this authority or the USDC mint, live, expired or at a zero limit alike (keeping
  * the authority for them is harmless; closing it strands them). A subscription-kind delegation has no mint in its terms, so it counts.
  */
-export function othersOnUsdcAuthority(list: readonly Delegation[], ownPda: Address, usdcAuthority: Address): Delegation[] {
-  return list.filter((d) => d.address !== ownPda && (d.kind === "subscription" || d.data.subscriptionAuthority === usdcAuthority || d.data.mint === USDC_MINT));
+export function othersOnUsdcAuthority(list: readonly Delegation[], ownPda: Address, usdcAuthority: Address, sproutsDelegatees: readonly Address[] = []): Delegation[] {
+  return list.filter((d) => d.address !== ownPda && !sproutsDelegatees.includes(d.data.header.delegatee) && (d.kind === "subscription" || d.data.subscriptionAuthority === usdcAuthority || d.data.mint === USDC_MINT));
+}
+
+/** Sprouts' OTHER delegations on this wallet (an older leash or pre-leash one beside the current), revoked with it (11-29: 2 live wallets had one). */
+export function sproutsLeftovers(list: readonly Delegation[], ownPda: Address, sproutsDelegatees: readonly Address[]): Delegation[] {
+  return list.filter((d) => d.address !== ownPda && d.kind !== "subscription" && sproutsDelegatees.includes(d.data.header.delegatee));
 }
 
 export type RevokePlan = { ixs: Instruction[]; authority: "closed" | "kept_for_others" | "kept_list_failed"; others: number };
@@ -153,21 +158,24 @@ export type RevokePlan = { ixs: Instruction[]; authority: "closed" | "kept_for_o
  * left-over approval moves nothing without a delegation the wallet signed, while closing it could cut off another app. The listing is
  * read at build time; an app that links in the seconds before the wallet signs is not seen (accepted).
  */
-export async function buildRevokePlan(a: { delegator: Address; delegationPda: Address; list?: (wallet: Address) => Promise<readonly Delegation[]> }): Promise<RevokePlan> {
+export async function buildRevokePlan(a: { delegator: Address; delegationPda: Address; sproutsDelegatees?: readonly Address[]; list?: (wallet: Address) => Promise<readonly Delegation[]> }): Promise<RevokePlan> {
   const authority = createNoopSigner(a.delegator);
   const own = getRevokeDelegationOverlayInstruction({ authority, delegationAccount: a.delegationPda });
+  const sprouts = a.sproutsDelegatees ?? [];
   let others: Delegation[];
+  let leftovers: Instruction[];
   try {
     const [usdcAuthority] = await findSubscriptionAuthorityPda({ user: a.delegator, tokenMint: USDC_MINT });
     const list = await (a.list ?? ((w: Address) => fetchDelegationsByDelegator(rpc() as never, w)))(a.delegator);
-    others = othersOnUsdcAuthority(list, a.delegationPda, usdcAuthority);
+    others = othersOnUsdcAuthority(list, a.delegationPda, usdcAuthority, sprouts);
+    leftovers = sproutsLeftovers(list, a.delegationPda, sprouts).map((d) => getRevokeDelegationOverlayInstruction({ authority, delegationAccount: d.address }));
   } catch (e) {
     console.warn(`[revoke] authority kept: listing the wallet's delegations failed (${e instanceof Error ? e.message : String(e)})`);
     return { ixs: [own], authority: "kept_list_failed", others: 0 };
   }
-  if (others.length > 0) return { ixs: [own], authority: "kept_for_others", others: others.length };
+  if (others.length > 0) return { ixs: [own, ...leftovers], authority: "kept_for_others", others: others.length };
   return {
-    ixs: [own, await getRevokeSubscriptionAuthorityOverlayInstructionAsync({ user: authority, tokenMint: USDC_MINT, tokenProgram: TOKEN_PROGRAM_ADDRESS })],
+    ixs: [own, ...leftovers, await getRevokeSubscriptionAuthorityOverlayInstructionAsync({ user: authority, tokenMint: USDC_MINT, tokenProgram: TOKEN_PROGRAM_ADDRESS })],
     authority: "closed",
     others: 0,
   };

@@ -49,3 +49,23 @@ describe("revoke ends only Sprouts' access (S-JK67)", async () => {
     expect(ixKinds(p.ixs as never)).toEqual(["revokeDelegation"]);
   });
 });
+
+describe("revoke also ends Sprouts' leftover delegations (11-29: 2 live wallets had an older leash delegation)", async () => {
+  const [usdcAuth] = await findSubscriptionAuthorityPda({ user: wallet, tokenMint: USDC_MINT });
+  const leash = address("SysvarRent111111111111111111111111111111111");
+  const oldOurs = address("SysvarC1ock11111111111111111111111111111111");
+  const otherApp = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+  const withDelegatee = (d: Delegation, delegatee: Address): Delegation => ({ ...d, data: { ...d.data, header: { ...d.data.header, delegatee } } }) as Delegation;
+  it("a leftover Sprouts delegation is revoked too and never keeps the authority", async () => {
+    const p = await buildRevokePlan({ delegator: wallet, delegationPda: ours, sproutsDelegatees: [leash], list: async () => [recurring(ours, USDC_MINT, usdcAuth), withDelegatee(recurring(oldOurs, USDC_MINT, usdcAuth), leash)] });
+    expect(p.authority).toBe("closed");
+    expect(ixKinds(p.ixs as never)).toEqual(["revokeDelegation", "revokeDelegation", "revokeAuthority"]);
+    expect(p.ixs[1].accounts!.some((a) => a.address === oldOurs)).toBe(true);
+  });
+  it("a leftover Sprouts delegation plus another app: both Sprouts delegations revoked, the authority kept", async () => {
+    const p = await buildRevokePlan({ delegator: wallet, delegationPda: ours, sproutsDelegatees: [leash], list: async () => [recurring(ours, USDC_MINT, usdcAuth), withDelegatee(recurring(oldOurs, USDC_MINT, usdcAuth), leash), recurring(otherApp, USDC_MINT, usdcAuth)] });
+    expect(p.authority).toBe("kept_for_others");
+    expect(p.others).toBe(1);
+    expect(ixKinds(p.ixs as never)).toEqual(["revokeDelegation", "revokeDelegation"]);
+  });
+});
