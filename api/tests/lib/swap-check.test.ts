@@ -353,6 +353,22 @@ describe("checkMissedSwaps", () => {
     expect(out.missed).toEqual([]);
     expect(out.skipped).toEqual({ puller: 1, top_up: 1, refused: 1, not_this_wallet: 1 });
   });
+
+  it("11-29 auto-book collector: each miss's full row, keyed like annotateMissReasons; nothing for the filtered ones; still writes nothing", async () => {
+    onChainSwap("MISSED1111111111", nowS - 5 * HOUR);
+    onChainSwap("TOPUP11111111111", nowS - 6 * HOUR);
+    await repo.addEvent({ userPubkey: "U", walletPubkey: WALLET, kind: "topup_sent", detail: { signature: "TOPUP11111111111" } });
+    onChainSwap("PLANT11111111111", nowS - 7 * HOUR);
+    world.txs.set("PLANT11111111111", swapTx("PLANT11111111111", nowS - 7 * HOUR, WALLET, { feePayer: "PULLER" }));
+    onChainSwap("NOTMINE111111111", nowS - 8 * HOUR);
+    world.chains.set("NOTMINE111111111", chain(nowS - 8 * HOUR, WALLET, false));
+    const rows = new Map<string, { signature: string; walletPubkey: string; roundupCents: number }>();
+    const out = await checkMissedSwaps({ repo, now: NOW, reads: reads(world), exclude: new Set(), deadlineMs: Infinity, hardStopMs: Infinity, onMissRow: (k, r) => rows.set(k, r as never) });
+    expect([...rows.keys()]).toEqual(["WALL…aa1:MISSED11"]);
+    expect(rows.get("WALL…aa1:MISSED11")).toMatchObject({ signature: "MISSED1111111111", walletPubkey: WALLET, roundupCents: 83 });
+    expect(out.missed.map((m) => `${m.wallet}:${m.sig}`)).toEqual([...rows.keys()]);
+    expect(await repo.unplantedSwaps(WALLET)).toEqual([]);   // the check itself still books nothing
+  });
 });
 
 describe("Kimi 3: the window reaches back to the wallet's last check", () => {

@@ -177,4 +177,13 @@ describe("TEMPORARY auto-book of no_trace misses (11-29 Helius outage; Kimi scop
     const rec: any = repo.swapCheckRuns.get(dayOf(new Date()))?.summary;
     expect(rec.swapCheck.autoBooked).toEqual({ n: 0, cents: 0, skipped: 1, leftForNextRun: 0 });
   });
+  it("a repeat-miss card says booked automatically and switches its todo when every repeat miss was booked", async () => {
+    await earlierRun(1, record([{ ...MISS, sig: "OLDMISS1" }]));
+    swapCheckMock.mockImplementation(async (a: any) => { a.onMissRow?.("5t9Y…J9t:44gdAAAA", row("44gdAAAAFULLSIGNATURE", 66)); return record([MISS]); });
+    await get();
+    const card: any = alertMock.mock.calls.at(-1)?.[0];
+    expect(card.text).toContain("44gdAAAA (no_trace, booked automatically)");
+    expect(card.todo).toMatch(/^Booked automatically/);
+  });
 });
+
