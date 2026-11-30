@@ -2033,6 +2033,39 @@ describe("first planting (owner 10-22): 50 cents for a user who never planted; t
     expect(await repo.settleSentPlanting("nope", "failed")).toBe(false);
   });
 
+  it("security review: a pass reconciling a row while its own run is still confirming it leaves one booking (one ledger bump)", async () => {
+    const repo = await seeded([83, 62, 70]);
+    const later = new Date(NOW.getTime() + 10 * 60_000);
+    const slowConfirm = fakeChain({
+      // While this run's send is "in flight", an hourly pass ten minutes on sees the row (ts = run start) and books it as landed.
+      sendPlanting: async () => { await runPlanting({ repo, now: later, chain: fakeChain({ signatureStatus: async () => "confirmed" }), only: "first" }); },
+    });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const r = await runPlanting({ repo, now: NOW, chain: slowConfirm });
+    err.mockRestore();
+    expect(r.planted.length).toBe(1);
+    expect(confirmed(repo).length).toBe(1);
+    expect(((await repo.getWallet("W"))!.ledgerCents.SKR ?? 0)).toBe(215);
+  });
+
+  it("kimi a (rescue): a rescue pass books a stale send that landed, once", async () => {
+    const repo = await seeded([83, 62, 70]);
+    await runPlanting({ repo, now: NOW, chain: fakeChain({ sendPlanting: async () => { throw new Error("timeout"); } }) });
+    const later = new Date(NOW.getTime() + 10 * 60_000);
+    await runPlanting({ repo, now: later, chain: fakeChain({ signatureStatus: async () => "confirmed" }), only: "rescue", rescue: { wallets: ["W"], since: NOW } });
+    expect(confirmed(repo).length).toBe(1);
+    expect(((await repo.getWallet("W"))!.ledgerCents.SKR ?? 0)).toBe(215);
+  });
+
+  it("kimi follow-up: an hourly pass whose sent-planting listing fails still plants (the listing error is logged, not thrown)", async () => {
+    const repo = await seeded([25, 35]);
+    vi.spyOn(repo, "listSentPlantings").mockRejectedValueOnce(new Error("db blip"));
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const r = await runPlanting({ repo, now: NOW, chain: fakeChain(), only: "first" });
+    err.mockRestore();
+    expect(r.planted.length).toBe(1);
+  });
+
   it("kimi e: a rescue pass fails a never-landed send and releases its round-ups, but does not pull that user again in the same pass", async () => {
     const repo = await seeded([83, 62, 70]);
     await runPlanting({ repo, now: NOW, chain: fakeChain({ sendPlanting: async () => { throw new Error("timeout"); } }) });

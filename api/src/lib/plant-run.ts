@@ -119,8 +119,8 @@ export type Planted = { wallet: string; asset: LiveAsset; pullCents: number; sig
 /**
  * `only: "first"` (owner 10-22, first planting right away): a run over first plantings only, called more often than the daily cron
  * (GitHub Actions, .github/workflows/first-planting.yml). It takes only wallets whose user has never planted and that have round-ups
- * waiting; it does not reconcile `sent` plantings (the daily run's job: two runs booking one planting would bump the ledger twice)
- * and resumes only first-time users' no-USDC pauses. Everything else is the daily run's own code path.
+ * waiting, and resumes only first-time users' no-USDC pauses. Like every pass it reconciles stale `sent` plantings (11-30): each move out
+ * of `sent` is a conditional write (settleSentPlanting), in the reconciler and in a run's own confirm, so two runs never book one twice. Everything else is the daily run's own code path.
  */
 export type RunMode = { only?: "first" | "rescue"; rescue?: { wallets: string[] | "all"; since: Date } };
 type RunArgs = { repo: Repo; now: Date; chain: Chain } & RunMode;
@@ -157,7 +157,15 @@ async function runPlantingIn(a: RunArgs, deadline: number): Promise<{ planted: P
   // round-ups released within the hour instead of at the next daily run (a never-planted user then plants in this same pass). Only
   // rows older than RECONCILE_AFTER_MS are read, and settleSentPlanting makes an overlap with the daily run book a planting once.
   // 11-24: a rescue pass makes no resumes (the daily run did them).
-  await reconcileSentPlantings(a);
+  if (a.only === undefined) await reconcileSentPlantings(a);
+  else {
+    // An hourly pass never reconciled before 11-30: a failed listing must not cost it its plantings (the daily run reconciles anyway).
+    try {
+      await reconcileSentPlantings(a);
+    } catch (e) {
+      console.error(`sent plantings not reconciled in this ${a.only} pass (${message(e)}); left to the next pass`);
+    }
+  }
   if (a.only !== "rescue") await resumePausedWallets(a);
 
   // Read once per run (T8 carry): the leash config, today's and yesterday's venue rows, the lending prices.
@@ -1172,8 +1180,8 @@ async function plantOneOrThrow(a: RunArgs, w: WalletRow, ctx: RunCtx): Promise<P
       const status = await a.chain.signatureStatus(built.signature).catch(() => "pending" as const);
       if (status === "failed") {
         console.error(`planting for ${w.pubkey} failed on chain: ${message(e)}`);
-        await a.repo.setPlantingStatus(planting.id, "failed");
-        await a.repo.releaseSwaps(planting.id);
+        // 11-30: conditional, like the reconciler: a pass reconciling this row meanwhile settled it already (and released its swaps).
+        if (await a.repo.settleSentPlanting(planting.id, "failed")) await a.repo.releaseSwaps(planting.id);
         await a.repo.addEvent({ userPubkey: w.userPubkey, walletPubkey: w.pubkey, kind: "pull_failed", detail: { stage: "send", err: message(e) } });
         await tidy();
         return { wallet: w.pubkey, reason: "send failed" };
@@ -1187,7 +1195,10 @@ async function plantOneOrThrow(a: RunArgs, w: WalletRow, ctx: RunCtx): Promise<P
       }
     }
     markOpened();
-    await bookConfirmed(a.repo, a.chain, planting, outBefore);
+    // 11-30 (security review): this run's own confirm takes the same conditional write as the reconciler, so a pass that reconciled
+    // this row while the confirm was slow (the row's ts is the run's start) is the only one to book it: never two ledger bumps.
+    if (await a.repo.settleSentPlanting(planting.id, "confirmed")) await bookConfirmed(a.repo, a.chain, planting, outBefore);
+    else console.error(`planting ${planting.id} for ${w.pubkey}: booked by another run's reconcile while this one confirmed it`);
     await tidy();
     return { wallet: w.pubkey, asset, pullCents: amount.pullCents, signature: built.signature };
   } catch (e) {
