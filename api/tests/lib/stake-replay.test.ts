@@ -8,7 +8,9 @@ const SP = 1_146_000_000n;
 const evt = (signature: string, ts: number, kind: StakeEvent["kind"], shares: bigint): StakeEvent => ({ signature, ts, kind, shares, amountRaw: 0n, sharePrice: SP, user: "U", userStake: "P", stakeConfig: "C" });
 
 /** A fake history: the reader returns events after the cursor (or after genesis), oldest first, at most maxTxs transactions. */
-function history(evs: StakeEvent[], sameSecond = false) {
+/** The account's history always starts with the stake behind the joined snapshot (1,000 shares, the user's own). */
+function history(later: StakeEvent[], sameSecond = false) {
+  const evs = [evt("join0", 0, "Staked", 1_000n), ...later];
   const reads: { cursor: string | null; max: number }[] = [];
   const readEvents: ReplayArgs["readEvents"] = async (_u, after, max) => {
     reads.push({ cursor: after.cursor, max });
@@ -36,7 +38,7 @@ describe("shadow replay", () => {
     await repo.addStakeAdjustment({ userPubkey: "U", kind: "own_stake", sharesDelta: 500n, amountRaw: 0n, sharePrice: SP });
     const before = { adj: (await repo.listStakeAdjustments("U")).length, w: (await repo.listWithdrawals("U", 9)).length };
     const s = await shadowReplay(args(repo, history([evt("a", 10, "Staked", 700n), evt("b", 20, "Unstaked", 200n)]), 1_500n));
-    expect(s).toMatchObject({ checked: 1, exact: 1, mismatched: [], unreadable: 0, backlog: 0, needsSeed: 0, txs: 2 });
+    expect(s).toMatchObject({ checked: 1, exact: 1, mismatched: [], unreadable: 0, backlog: 0, txs: 3 });
     expect({ adj: (await repo.listStakeAdjustments("U")).length, w: (await repo.listWithdrawals("U", 9)).length }).toEqual(before);
   });
 
@@ -69,18 +71,25 @@ describe("shadow replay", () => {
     const h = history([evt("a", 1, "Staked", 100n), evt("b", 2, "Staked", 100n), evt("c", 3, "Staked", 100n)]);
     const first = await shadowReplay(args(repo, h, 1_300n, { maxTxsPerUser: 2 }));
     expect(first).toMatchObject({ checked: 0, backlog: 1, txs: 2 });
-    expect(repo.stakeReplays.get("U")).toMatchObject({ cursorSignature: "b", replayShares: 1_200n });
+    expect(repo.stakeReplays.get("U")).toMatchObject({ cursorSignature: "a", replayShares: 1_100n });
     const second = await shadowReplay(args(repo, h, 1_300n, { maxTxsPerUser: 2 }));
-    expect(second).toMatchObject({ checked: 1, exact: 1, backlog: 0, txs: 1 });
-    expect(h.reads.map((r) => r.cursor)).toEqual([null, "b"]);
+    expect(second).toMatchObject({ checked: 1, exact: 1, backlog: 0, txs: 2 });
+    expect(h.reads.map((r) => r.cursor)).toEqual([null, "a"]);
   });
 
-  it("e: an event in the same second as the join is never guessed: needs seed, and stays so", async () => {
-    const repo = await user();
-    const s = await shadowReplay(args(repo, history([evt("a", 1, "Staked", 100n)], true), 1_100n));
-    expect(s).toMatchObject({ needsSeed: 1, checked: 0 });
-    expect(repo.stakeReplays.get("U")!.status).toBe("needs_seed");
-    expect((await shadowReplay(args(repo, history([]), 1_100n))).needsSeed).toBe(1);
+  it("e (11-30 dry run): the WHOLE history is replayed, so a joined snapshot of 0 with stakes before the join still matches (Gk4L)", async () => {
+    const repo = await user(0n);
+    // the ledger booked the pre-join stake as an own_stake adjustment the day after the join
+    await repo.addStakeAdjustment({ userPubkey: "U", kind: "own_stake", sharesDelta: 1_000n, amountRaw: 0n, sharePrice: SP });
+    const s = await shadowReplay(args(repo, history([]), 1_000n));
+    expect(s).toMatchObject({ checked: 1, exact: 1, mismatched: [] });
+  });
+
+  it("a planting older than the user row (52vz) is still Sprouts', by its signature", async () => {
+    const repo = await user(0n);
+    const p = await repo.insertPlanting({ userPubkey: "U", walletPubkey: "W", signature: "join0", usdcPulledCents: 100, networkFeeCents: 0, status: "confirmed", aiLine: null }, []);
+    await repo.setPlantingShares(p.id, { before: 0n, after: 1_000n, minted: 1_000n });
+    expect(await shadowReplay(args(repo, history([]), 1_000n))).toMatchObject({ checked: 1, exact: 1, mismatched: [] });
   });
 
   it("an unreadable history changes no state; past the deadline or the run budget no user is started", async () => {

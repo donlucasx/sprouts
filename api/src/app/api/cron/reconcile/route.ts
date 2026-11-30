@@ -26,9 +26,11 @@ export const maxDuration = 800;
 const RECONCILE_DEADLINE_MS = 700_000;
 /** 11-30 (stake-replay scope item 2): the shadow replay runs AFTER the reconcile (it compares with booked facts), starting no user past
  *  this, with a transaction budget per user and per run; what it does not reach resumes from each user's cursor the next day. */
-const REPLAY_DEADLINE_MS = 760_000;
-const REPLAY_TXS_PER_USER = 300;
-const REPLAY_TXS_PER_RUN = 8_000;
+/** Dry run 11-30 (whole history): ~29 transactions/s at 8 at a time; a user started at the cutoff reads at most 150 (~40 s), so the run
+ *  ends by ~720 s, inside the route's 800 s even after the reconcile's ~135 s. The backfill of every account's history takes some days. */
+const REPLAY_DEADLINE_MS = 680_000;
+const REPLAY_TXS_PER_USER = 150;
+const REPLAY_TXS_PER_RUN = 12_000;
 /** The lock: a claimed run not finished after this long died (limit 800 s), so its day can be claimed again. */
 const RUN_STALE_MS = 15 * 60_000;
 
@@ -73,7 +75,7 @@ export async function GET(request: Request) {
         repo, deadlineMs: startedMs + REPLAY_DEADLINE_MS, concurrency: RECONCILE_CONCURRENCY, maxTxsPerUser: REPLAY_TXS_PER_USER, maxTxsPerRun: REPLAY_TXS_PER_RUN,
         readEvents: readStakeEvents, readPosition: (u) => readPosition(address(u), "finalized"),
       });
-      console.log(`stake replay (shadow): checked ${replay.checked}, exact ${replay.exact}, mismatched ${replay.mismatched.length}, unreadable ${replay.unreadable}, backlog ${replay.backlog}, needs seed ${replay.needsSeed}, not started ${replay.notStarted}, txs ${replay.txs}`);
+      console.log(`stake replay (shadow): checked ${replay.checked}, exact ${replay.exact}, mismatched ${replay.mismatched.length}, unreadable ${replay.unreadable}, backlog ${replay.backlog}, not started ${replay.notStarted}, txs ${replay.txs}`);
     } catch (e) {
       console.error(`stake replay (shadow) failed: ${errorText(e)}`);
     }

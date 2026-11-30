@@ -6,6 +6,7 @@ import { WITHDRAW_DISCRIMINATOR } from "@/generated/staking/instructions/withdra
 import { SKR_STAKING_PROGRAM, STAKE_CONFIG } from "./constants";
 import { rpc } from "./rpc";
 import { userStakePda } from "./staking";
+import { MAX_TX_VERSION } from "./verify-swap";
 
 /**
  * 11-30 (Kimi stake-replay scope; owner "Ship now, source fix next" + "proceed"): the staking program's own record of every move. It emits
@@ -138,7 +139,8 @@ export async function readStakeEvents(user: string, after: { cursor: string | nu
     const bytes = (s: string) => new Uint8Array(b58.encode(s));
     const events: StakeEvent[] = [];
     for (const s of take) {
-      const t = (await rpc().getTransaction(toSignature(s.signature), { encoding: "json", maxSupportedTransactionVersion: 0, commitment: "finalized" }).send()) as unknown as JsonTx | null;
+      // Version 1 transactions exist on mainnet (11-29, FGQD's swap); asking for at most 0 would fail the whole read on one.
+      const t = (await rpc().getTransaction(toSignature(s.signature), { encoding: "json", maxSupportedTransactionVersion: MAX_TX_VERSION as 0, commitment: "finalized" }).send()) as unknown as JsonTx | null;
       if (!t?.meta) return null;
       const keys = [...t.transaction.message.accountKeys, ...(t.meta.loadedAddresses?.writable ?? []), ...(t.meta.loadedAddresses?.readonly ?? [])].map(String);
       const evs = eventsOf({

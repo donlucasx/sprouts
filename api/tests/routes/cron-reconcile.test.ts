@@ -55,7 +55,7 @@ describe("11-30 (Kimi share-gap scope B): /api/cron/reconcile", () => {
     expect(repo.cronRuns.size).toBe(0);   // never the plant run's table (the Daily-job light reads it)
   });
 
-  it("11-30 (stake-replay scope 2): the shadow replay runs after the reconcile, with its own 760 s start deadline, and is recorded", async () => {
+  it("11-30 (stake-replay scope 2): the shadow replay runs after the reconcile, with its own 680 s start deadline, and is recorded", async () => {
     const order: string[] = [];
     vi.mocked(reconcileOwnStakes).mockImplementationOnce(async () => { order.push("reconcile"); return { adjusted: [], skipped: [], deferred: [] }; });
     replayMock.mockImplementationOnce(async (_a: unknown) => { order.push("replay"); return { checked: 3, exact: 3, unreadable: 0, backlog: 0, needsSeed: 0, notStarted: 0, txs: 5, mismatched: [] }; });
@@ -63,7 +63,8 @@ describe("11-30 (Kimi share-gap scope B): /api/cron/reconcile", () => {
     await get();
     expect(order).toEqual(["reconcile", "replay"]);
     const a = replayMock.mock.calls.at(-1)![0] as { deadlineMs: number };
-    expect(a.deadlineMs - before).toBeGreaterThanOrEqual(759_000);
+    expect(a.deadlineMs - before).toBeGreaterThanOrEqual(679_000);
+    expect(a.deadlineMs - before).toBeLessThanOrEqual(681_000);
     expect((repo.reconcileRuns.get(dayOf(new Date()))!.summary as { replay: { exact: number } }).replay.exact).toBe(3);
   });
 
