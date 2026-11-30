@@ -98,3 +98,28 @@ export const sizeOrOneCell = (info: { width: number; height: number }) => ({
   width: info.width > 0 ? info.width : ONE_CELL.w,
   height: info.height > 0 ? info.height : ONE_CELL.h,
 });
+
+/** The fit checks a widget headline form is picked with (lib/widget-state pickForm). */
+export type Fits = { big: (t: string) => boolean; label: (t: string) => boolean; line: (t: string) => boolean };
+
+/**
+ * 11-30 (his device note, Spanish 3x2: "too wordy and the words overlap the planting ring"): in the full widget the two lower lines sit
+ * where the ring narrows, but every form was checked at 11 dp against 1.5 R, the ring's widest. Each line is now checked at the size it is
+ * drawn (the accent at A, the foot at S) against the chord of the ring's inner edge at that line's lowest point, less a margin. Calibrated
+ * on his Seeker (276x274 dp, R 125): the foot's bottom sits ~0.73 R below the centre; "se planta mañana por la mañana" (~176 dp) crossed
+ * the ring there, "$3,36 ahorrados" (~96 dp) on the accent line did not. A label can be the foot (S) or, in an ask, the accent (A, one line
+ * higher): checked as both, the foot (S, regular) on its chord and the accent (A, bold) on its own. A big is the accent at A, or in a paused garden the title at T, whose
+ * band is the ring's widest (kept at the old check, T - 2 against 1.5 R).
+ */
+export function fullFits(R: number, sw: number, T: number, S: number, A: number): Fits {
+  const inner = R - sw / 2 - 2;                        // the stroke's inner edge, less 2 dp
+  const chord = (y: number) => (y >= inner ? 0 : 2 * Math.sqrt(inner * inner - y * y));
+  const footBottom = R * 0.73;
+  const footRoom = chord(footBottom) - 4;
+  const accentRoom = chord(footBottom - lineBox(S)) - 4;
+  return {
+    big: (t) => textWidth(t, A, true) <= accentRoom && textWidth(t, T - 2, true) <= R * 1.5,
+    label: (t) => textWidth(t, S, false) <= footRoom && textWidth(t, A, true) <= accentRoom,
+    line: (t) => textWidth(t, S, true) <= footRoom,
+  };
+}

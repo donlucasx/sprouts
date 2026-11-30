@@ -11,7 +11,7 @@ import {
 } from '@solana/kit'
 import { getCancelUnstakeInstructionAsync, getUnstakeInstructionAsync } from '../../../api/src/generated/staking'
 import { GUARDIAN_POOL, SKR_MINT, SKR_STAKING_PROGRAM, STAKE_CONFIG, STAKE_VAULT } from '../../../api/src/lib/constants'
-import { buildApproveOnceIxs, buildRevokeDelegationIx, buildRevokeIxs, delegationPda } from '../../../api/src/lib/subscriptions'
+import { buildApproveOnceIxs, buildRevokeDelegationIx, buildRevokePlan, delegationPda } from '../../../api/src/lib/subscriptions'
 import { userStakePda } from '@/lib/sign'
 
 export const USER = address('9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM')
@@ -56,5 +56,7 @@ export async function linkIxs(o: { capRaw?: bigint; existingInitId?: bigint; cre
 
 /** revoke/[wallet] GET: revoke the delegation, then the authority. */
 export async function revokeIxs(): Promise<Instruction[]> {
-  return (await buildRevokeIxs({ delegator: USER, delegationPda: await delegationPda({ delegator: USER, delegatee: PULLER, nonce: 42n }) })) as Instruction[]
+  // 11-29 (revoke ends only Sprouts' access): with no other app on the authority (an empty list) it is closed too: [own delegation, authority].
+  // Without `list` the builder reads the chain, which tests never do (a failed read keeps the authority: one instruction).
+  return (await buildRevokePlan({ delegator: USER, delegationPda: await delegationPda({ delegator: USER, delegatee: PULLER, nonce: 42n }), list: async () => [] })).ixs as Instruction[]
 }

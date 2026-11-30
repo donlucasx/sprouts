@@ -687,7 +687,7 @@ export const en = {
   'widget.paused.big': 'Round-ups paused|Paused',
   'widget.paused.label': 'Open Sprouts to turn them on|Open to turn on',
   'widget.reached.big': '{amount} saved|{amount}',
-  'widget.reached.label': 'plants {when}|plants {clock}',
+  'widget.reached.label': 'plants {when}|plants {clock}|{clock}',
   'widget.saving.big': '{amount} of {goal}|{amount}',
   'widget.saving.label': 'rounds up from every swap|from your swaps|from swaps',
   'widget.planted.big': 'Planted {amount}|{amount}',

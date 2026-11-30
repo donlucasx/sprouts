@@ -9,7 +9,7 @@ import { gardenTotals, valueBlock } from "@/lib/me-state";
 import { formatUsd } from "@/lib/format";
 import { formsOf, widgetHeadline } from "@/lib/widget-state";
 import { t } from "@/i18n";
-import { isSlim, isSmallest, LABEL_SIZE, lineBox, STATE_MIN, textWidth } from "./widget-layout";
+import { fullFits, isSlim, isSmallest, LABEL_SIZE, lineBox, STATE_MIN, textWidth, type Fits } from "./widget-layout";
 import type { PlantId } from "@/model/garden";
 
 /**
@@ -31,8 +31,8 @@ const f = (n: number) => Number(n.toFixed(2));
 
 type Words = { title: string; sub: string | null; accent: string | null; foot: string | null; fraction: number | null; ask: boolean };
 
-function wordsFor(me: MeResponse, total: string, parts: { parts: never[] } | { parts: unknown[] }, now: Date, room: number, big = BIG): Words {
-  const head = widgetHeadline(me, parts as never, now, total, total !== formatUsd(0), {
+function wordsFor(me: MeResponse, total: string, parts: { parts: never[] } | { parts: unknown[] }, now: Date, room: number, big = BIG, fitsIn?: Fits): Words {
+  const head = widgetHeadline(me, parts as never, now, total, total !== formatUsd(0), fitsIn ?? {
     big: (t) => textWidth(t, big, true) <= room, label: (t) => textWidth(t, LABEL_SIZE, true) <= room, line: (t) => textWidth(t, STATE_MIN, true) <= room,
   });
   // the garden itself paused: the ask is the headline and the ring empties
@@ -103,7 +103,7 @@ export function EnsoWidget({ me, width, height, wateredPlants = null, restartMar
     const total = valueBlock(gardenTotals(me), BigInt(me.pot.skrStakedRaw)).big;
     let scene: ReturnType<typeof buildScene> | null = null, input: ReturnType<typeof toGardenInput> | null = null;
     try { input = toGardenInput(me, now, wateredPlants, restartMarks); scene = buildScene(input); } catch { scene = null; }
-    words = wordsFor(me, total, { parts: scene?.parts ?? [] }, now, room, round ? T - 2 : BIG);
+    words = wordsFor(me, total, { parts: scene?.parts ?? [] }, now, room, round ? T - 2 : BIG, mode === "full" ? fullFits(R, sw, T, S, A) : undefined);
     const D = Math.floor(2 * (R - sw * 0.45)) + 2;
     if (input && mode !== "mini") garden = ensoGarden(stagesFor(input), { basket: !!me.basket && !me.basket.delivered }, D, PAPER, round);
   } catch {

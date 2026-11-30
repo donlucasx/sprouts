@@ -661,7 +661,7 @@ export const es: Partial<Record<Key, string>> = {
   'widget.paused.big': 'Redondeos en pausa|En pausa|Pausa',
   'widget.paused.label': 'Abre Sprouts para activarlos|Abre y activa',
   'widget.reached.big': '{amount} ahorrados|{amount}',
-  'widget.reached.label': 'se planta {when}|a las {clock}',
+  'widget.reached.label': 'se planta {when}|se planta a las {clock}|{clock}',
   'widget.saving.big': '{amount} de {goal}|{amount}',
   'widget.saving.label': 'redondea cada swap|de tus swaps|de swaps',
   'widget.planted.big': '{amount} plantados|{amount}',
