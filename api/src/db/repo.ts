@@ -33,7 +33,8 @@ export function remainderKindsOf(legs: readonly { asset: string }[]): RemainderK
 }
 
 export type NewWatcherCall = Omit<T.WatcherCallRow, "id" | "ts"> & { ts?: Date };
-export type NewWithdrawal = { userPubkey: string; asset: Asset; source: T.WithdrawalSource; unstakeSignature: string | null; sharesUnstaked: bigint; amountRaw: bigint; principalRaw: bigint };
+/** `unstakeTs` (11-30): when the unstake happened, for a wallet unstake booked after the fact from its chain proof; absent = now. */
+export type NewWithdrawal = { userPubkey: string; asset: Asset; source: T.WithdrawalSource; unstakeSignature: string | null; sharesUnstaked: bigint; amountRaw: bigint; principalRaw: bigint; unstakeTs?: Date };
 
 /** Everything the routes and the cron need from the database. One in-memory implementation for tests, one on Supabase. */
 export interface Repo {
@@ -178,6 +179,10 @@ export interface Repo {
   finishSwapCheckRun(day: string, ok: boolean, summary: unknown, now: Date, startedAt: Date): Promise<void>;
   /** The check's finished runs since `since` (by finish time), newest first, at most `limit` (its lookback and repeat history). */
   listSwapCheckRuns(since: Date, limit: number): Promise<{ day: string; finishedAt: Date; ok: boolean | null; summary: unknown }[]>;
+  /** 11-30 (0016): the SKR stake reconcile's own run lock and record, the same rules as claimCronRun / finishCronRun / getCronRun. */
+  claimReconcileRun(day: string, now: Date, staleBefore: Date): Promise<boolean>;
+  finishReconcileRun(day: string, ok: boolean, summary: unknown, now: Date, startedAt: Date): Promise<void>;
+  getReconcileRun(day: string): Promise<{ startedAt: Date; finishedAt: Date | null; ok: boolean | null; summary: unknown } | null>;
   /** 11-28 (0015): the cross-instance cache (lib/shared-cache.ts). A row past its expiry may still come back; the caller judges it. */
   getSharedCache(key: string): Promise<{ value: unknown; expiresAt: Date } | null>;
   /** Writes (or replaces) one entry; `pruneBefore` set: rows that expired before it are deleted too. */

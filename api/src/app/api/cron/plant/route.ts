@@ -8,8 +8,6 @@ import { retryUnrecordedRemainders, runPlanting } from "@/lib/plant-run";
 import { cronAuthorized, realPlantingChain } from "@/lib/cron-run";
 import { runWithdrawCrank } from "@/lib/withdraw-run";
 import { readPosition, crankWithdraw, sharePrice } from "@/lib/staking";
-import { previousDeferred, reconcileOwnStakes } from "@/lib/reconcile";
-import { signaturesFinalized } from "@/lib/finality";
 import { snapshotCoins, IMPACT_LIMIT_PCT, type CoinReads } from "@/lib/coin-data";
 import { snapshotVenues, scoutYields, realVenueReads } from "@/lib/venues/rates";
 import { chainTxStatus, movesEnabled, proposeMoves } from "@/lib/moves";
@@ -44,10 +42,6 @@ const WITHDRAW_DEADLINE_MS = 250_000;
  * 20 reads of one transaction each; one in flight at 260 s ends well before the reconcile's own 700 s stop and the 800 s kill.
  */
 const REMAINDERS_DEADLINE_MS = 260_000;
-/** 11-25 (S-HJAK, his ruling): the reconcile starts no user past 700 s (it was 275 s and deferred ~360 of ~480 users daily); Kimi: its
- * tail (last read + booking) ends by ~715 s, coverage ~20 s more. 11-27 (Kimi swap-check scope item 4): the missed-swap check that
- * ran last here (730-760 s) has its own route, /api/cron/swap-check (13:00 UTC); the run record no longer carries swapCheck. */
-const RECONCILE_DEADLINE_MS = 700_000;
 /** 11-07 run lock: a claimed run not finished after this long died (the route's limit is 800 s), so its day can be claimed again. */
 const RUN_STALE_MS = 15 * 60_000;   // 11-25 (Kimi): above maxDuration 800 s, so a live run is never taken for dead
 
@@ -156,12 +150,8 @@ export async function GET(request: Request) {
     });
     // Audit F1: leftover change a booking could not record (an SKR or WSOL/USDC surplus still NULL), retried for 14 days, written once.
     const remainders = await step("remainders", () => retryUnrecordedRemainders({ repo, now, chain, deadlineMs: startedMs + REMAINDERS_DEADLINE_MS }));
-    // R61: stakes and unstakes the Seed Vault made from its own wallet, found by comparing the chain's share count with the ledger's.
-    // R499 F4 / 11-25: the reconcile stops starting users at 700 s of the route's 800 s limit (the last one may still spend ~10 s on its
-    // final status call); as a step, a throw is logged and the cleanup and the keepalive still run (round 2, R2-1).
-    // 11-25 (S-HJAK): yesterday's deferred users go first; no usable record (killed or failed run) means a day-rotated order.
-    const lastDeferred = previousDeferred(await repo.getCronRun(dayOf(new Date(startedMs - 86_400_000))).catch(() => null));
-    const reconciled = (await step("reconcile", () => reconcileOwnStakes({ repo, now: new Date(), deadlineMs: startedMs + RECONCILE_DEADLINE_MS, previousDeferred: lastDeferred, chain: { readPosition: (u) => readPosition(address(u), "finalized"), sharePrice, finalized: signaturesFinalized } })));
+    // 11-30 (Kimi share-gap scope B): the SKR stake reconcile (R61) moved to its own daily route, /api/cron/reconcile at 12:00 UTC, with
+    // every user and a worker pool; it no longer runs here (two reconciles racing could book one stake twice).
     // 10-26: every linked wallet still on the swap webhook (founder alert when not).
     const coverage = await step("webhook coverage", () => checkWebhookCoverage({ repo, watched: () => heliusWebhookAddresses(config().heliusWebhookId), repair: (missing) => heliusEnsureAddresses(config().heliusWebhookId, missing, { tries: 2, settleMs: 500 }), prune: (extras) => heliusRemoveAddresses(config().heliusWebhookId, extras, { tries: 2, settleMs: 500, stillRevoked: stillRevokedCheck(repo) }) }));   // short: the reconcile may run to ~715 s of the 800
     // 11-19: this run's own Helius count is written, then this cycle's total is checked (ops post once at 70% and once at 90% of 1M).
@@ -175,9 +165,9 @@ export async function GET(request: Request) {
     // Review M8: expired and settled cards are logged too, so a move stuck in flight shows in the log.
     const movesLine = moves ? `${moves.proposed.length} (expired ${moves.expired.length}, settled ${moves.settled.length ? moves.settled.join(" ") : 0})` : movesOn ? "failed" : "off";
     if (credits) console.log(`cron: helius credits ${credits.credits} this cycle (since ${credits.cycle})${credits.alerted ? `, alerted ${credits.alerted}%` : ""}`);
-    console.log(`cron: venues ${summary.venues ?? "failed"}, coins ${summary.coins ?? "failed"}, splits ${summary.splits ? summary.splits.map((s) => `${s.stop}${s.fallback ? `(${s.fallback})` : ""}`).join(" ") : "failed"}, applied ${summary.applied ?? "failed"}, moves ${movesLine}, planted ${planting.planted.length}, skipped ${planting.skipped.length}, ${withdrawals ? `cranked ${withdrawals.cranked.length}, failed ${withdrawals.failed.length}, closed ${withdrawals.skipped.length}, deferred ${withdrawals.deferred.length}` : "withdrawals failed"}, reconciled ${reconciled ? `${reconciled.adjusted.length} (skipped ${reconciled.skipped.length}, deferred ${reconciled.deferred.length})` : "failed"}, off webhook ${coverage ? `${coverage.missing.length} (re-added ${coverage.repaired.length}), revoked extras ${coverage.extras.length} (removed ${coverage.removed.length})` : "failed"}, remainders ${remainders ? `${remainders.recorded} recorded of ${remainders.retried} retried (still missing ${remainders.still_missing}, deferred ${remainders.deferred})` : "failed"}`);
+    console.log(`cron: venues ${summary.venues ?? "failed"}, coins ${summary.coins ?? "failed"}, splits ${summary.splits ? summary.splits.map((s) => `${s.stop}${s.fallback ? `(${s.fallback})` : ""}`).join(" ") : "failed"}, applied ${summary.applied ?? "failed"}, moves ${movesLine}, planted ${planting.planted.length}, skipped ${planting.skipped.length}, ${withdrawals ? `cranked ${withdrawals.cranked.length}, failed ${withdrawals.failed.length}, closed ${withdrawals.skipped.length}, deferred ${withdrawals.deferred.length}` : "withdrawals failed"}, off webhook ${coverage ? `${coverage.missing.length} (re-added ${coverage.repaired.length}), revoked extras ${coverage.extras.length} (removed ${coverage.removed.length})` : "failed"}, remainders ${remainders ? `${remainders.recorded} recorded of ${remainders.retried} retried (still missing ${remainders.still_missing}, deferred ${remainders.deferred})` : "failed"}`);
     // Kimi H2: coverage is recorded (null when its step failed) so the Daily-job light's coverage rules can fire.
-    const record = { ...summary, planting, withdrawals, remainders, reconciled, coverage, seconds: Math.round((Date.now() - startedMs) / 1000) };
+    const record = { ...summary, planting, withdrawals, remainders, coverage, seconds: Math.round((Date.now() - startedMs) / 1000) };
     await finishRun(repo, day, now, true, record);
     return NextResponse.json(json(record));
   } catch (e) {

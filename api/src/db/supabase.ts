@@ -11,6 +11,9 @@ type Row = Record<string, unknown>;
 const UNIQUE_VIOLATION = "23505";
 
 /** Postgres on Supabase, reached only from the server with the service key. Columns are snake_case; the app sees camelCase. */
+/** PostgREST's default max rows per request (Supabase); manyPaged reads past it. */
+const PAGE_ROWS = 1000;
+
 export class SupabaseRepo implements Repo {
   private db: SupabaseClient;
 
@@ -22,6 +25,17 @@ export class SupabaseRepo implements Repo {
     const { data, error } = await q;
     if (error) throw new Error(error.message);
     return map(data as Row);
+  }
+
+  /** 11-30: every row of an unbounded list. PostgREST answers at most 1000 rows per request (listUsers silently stopped at 1000 of
+   *  1791 users, so the newest were never reconciled): pages of 1000 until a short page. `q` builds a fresh, ORDERED query per page. */
+  private async manyPaged<TOut>(q: () => { range(from: number, to: number): PromiseLike<{ data: unknown; error: { message: string } | null }> }, map: (r: Row) => TOut): Promise<TOut[]> {
+    const out: TOut[] = [];
+    for (let from = 0; ; from += PAGE_ROWS) {
+      const page = await this.many(q().range(from, from + PAGE_ROWS - 1), map);
+      out.push(...page);
+      if (page.length < PAGE_ROWS) return out;
+    }
   }
 
   private async many<TOut>(q: PromiseLike<{ data: unknown; error: { message: string } | null }>, map: (r: Row) => TOut): Promise<TOut[]> {
@@ -49,7 +63,7 @@ export class SupabaseRepo implements Repo {
   }
 
   async listUsers() {
-    return this.many(this.db.from("users").select().order("created_at"), userRow);
+    return this.manyPaged(() => this.db.from("users").select().order("created_at").order("seed_vault_pubkey"), userRow);
   }
 
   async setJoinedPosition(userPubkey: string, p: { shares: bigint; sharePrice: bigint }) {
@@ -137,6 +151,25 @@ export class SupabaseRepo implements Repo {
     return { startedAt: new Date(r.started_at), finishedAt: r.finished_at ? new Date(r.finished_at) : null, ok: r.ok, summary: r.summary };
   }
 
+  async claimReconcileRun(day: string, now: Date, staleBefore: Date) {
+    const { data, error } = await this.db.rpc("claim_reconcile_run", { p_day: day, p_now: now.toISOString(), p_stale_before: staleBefore.toISOString() });
+    if (error) throw new Error(error.message);
+    return data === true;
+  }
+
+  async finishReconcileRun(day: string, ok: boolean, summary: unknown, now: Date, startedAt: Date) {
+    const { error } = await this.db.from("reconcile_runs").update({ finished_at: now.toISOString(), ok, summary }).eq("day", day).eq("started_at", startedAt.toISOString());
+    if (error) throw new Error(error.message);
+  }
+
+  async getReconcileRun(day: string) {
+    const { data, error } = await this.db.from("reconcile_runs").select("started_at, finished_at, ok, summary").eq("day", day).maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!data) return null;
+    const r = data as { started_at: string; finished_at: string | null; ok: boolean | null; summary: unknown };
+    return { startedAt: new Date(r.started_at), finishedAt: r.finished_at ? new Date(r.finished_at) : null, ok: r.ok, summary: r.summary };
+  }
+
   async claimSwapCheckRun(day: string, now: Date, staleBefore: Date) {
     const { data, error } = await this.db.rpc("claim_swap_check_run", { p_day: day, p_now: now.toISOString(), p_stale_before: staleBefore.toISOString() });
     if (error) throw new Error(error.message);
@@ -177,7 +210,7 @@ export class SupabaseRepo implements Repo {
   }
 
   async listActiveWallets() {
-    return this.many(this.db.from("wallets").select().eq("status", "active"), walletRow);
+    return this.manyPaged(() => this.db.from("wallets").select().eq("status", "active").order("created_at").order("pubkey"), walletRow);
   }
 
   async listPausedWallets() {
@@ -620,7 +653,7 @@ export class SupabaseRepo implements Repo {
 
   async insertWithdrawal(w: NewWithdrawal) {
     const { data, error } = await this.db.from("withdrawals").insert({
-      user_pubkey: w.userPubkey, asset: w.asset, source: w.source, unstake_ts: new Date().toISOString(), unstake_signature: w.unstakeSignature,
+      user_pubkey: w.userPubkey, asset: w.asset, source: w.source, unstake_ts: (w.unstakeTs ?? new Date()).toISOString(), unstake_signature: w.unstakeSignature,
       shares_unstaked: w.sharesUnstaked.toString(), amount_raw: w.amountRaw.toString(), principal_raw: w.principalRaw.toString(),
     }).select().single();
     if (error) {

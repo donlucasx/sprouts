@@ -84,7 +84,7 @@ describe("cron route", () => {
     const body = (await res.json()) as { planting: { planted: unknown[]; skipped: unknown[] }; withdrawals: { cranked: unknown[]; failed: unknown[] }; reconciled: unknown };
     expect(body.planting.planted).toEqual([]);
     expect(body.withdrawals.cranked).toEqual([]);
-    expect(body.reconciled).toEqual({ adjusted: [], skipped: [], deferred: [] });
+    expect(body.reconciled).toBeUndefined();   // 11-30: the reconcile runs in /api/cron/reconcile
   });
 
   it("audit F1: retries unrecorded remainders after the crank with its own 260 s cutoff, and reports them in the run record", async () => {
@@ -245,33 +245,14 @@ describe("cron route", () => {
     expect(((await res.json()) as { error: string }).error).toContain("database away");
   });
 
-  // R499 round 2 (R2-1): a reconcile that throws (a Postgres refusal, the RPC) must not skip the cleanup and the keepalive.
-  it("a failed reconcile is logged and the run still answers 200 with the cleanup and the keepalive done", async () => {
+  // 11-30 (Kimi share-gap scope B): the reconcile moved to its own route; two reconciles racing could book one stake twice.
+  it("the plant run no longer reconciles stakes, and its record carries no reconciled", async () => {
     const { reconcileOwnStakes } = await import("@/lib/reconcile");
-    vi.mocked(reconcileOwnStakes).mockRejectedValueOnce(new Error("time zone displacement out of range"));
-    const cleanup = vi.spyOn(repo, "cleanupExpired");
-    const keepalive = vi.spyOn(repo, "keepalive");
+    vi.mocked(reconcileOwnStakes).mockClear();
     const res = await GET(new Request("http://x/api/cron/plant", { headers: { authorization: `Bearer ${SECRET}` } }));
     expect(res.status).toBe(200);
-    expect((await res.json()).reconciled).toBeNull();
-    expect(cleanup).toHaveBeenCalled();
-    expect(keepalive).toHaveBeenCalled();
-  });
-
-  // 11-25 (S-HJAK, his ruling "Longer + fair order"): the reconcile gets 700 s, and yesterday's deferred users go first.
-  it("the reconcile starts no user past 700 s and gets yesterday's deferred users from yesterday's finished record", async () => {
-    const { reconcileOwnStakes } = await import("@/lib/reconcile");
-    const y = new Date(Date.now() - 86_400_000);
-    const yday = dayOf(y);
-    await repo.claimCronRun(yday, y, new Date(0));
-    await repo.finishCronRun(yday, true, { reconciled: { adjusted: [], skipped: [], deferred: ["late1", "late2"] } }, new Date(y.getTime() + 60_000), y);
-    const before = Date.now();
-    const res = await GET(new Request("http://x/api/cron/plant", { headers: { authorization: `Bearer ${SECRET}` } }));
-    expect(res.status).toBe(200);
-    const a = vi.mocked(reconcileOwnStakes).mock.calls.at(-1)![0] as { deadlineMs: number; previousDeferred: string[] | null };
-    expect(a.deadlineMs - before).toBeGreaterThanOrEqual(699_000);
-    expect(a.deadlineMs - before).toBeLessThanOrEqual(701_000);
-    expect(a.previousDeferred).toEqual(["late1", "late2"]);
+    expect(reconcileOwnStakes).not.toHaveBeenCalled();
+    expect(Object.keys(repo.cronRuns.get(dayOf(new Date()))?.summary as object)).not.toContain("reconciled");
   });
 
   describe("11-07 run lock and run record (0010)", () => {

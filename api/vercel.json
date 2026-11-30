@@ -1,6 +1,7 @@
 {
   "crons": [
     { "path": "/api/cron/plant", "schedule": "0 14 * * *" },
+    { "path": "/api/cron/reconcile", "schedule": "0 12 * * *" },
     { "path": "/api/cron/swap-check", "schedule": "0 13 * * *" }
   ]
 }

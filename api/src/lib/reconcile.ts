@@ -1,6 +1,7 @@
 import type { Repo } from "@/db/repo";
-import type { PlantingRow, StakeAdjustmentRow, WithdrawalRow } from "@/db/types";
+import type { PlantingRow, StakeAdjustmentRow, UserRow, WithdrawalRow } from "@/db/types";
 import type { Position } from "./staking";
+import type { WalletUnstakeProof } from "./stake-proof";
 import { sharesToRaw, potForUser } from "./pot";
 import { closeSupersededWithdrawals, insertCooldownRow, openWithdrawalsOf, SUPERSEDED_SLACK_MS } from "./withdraw-run";
 
@@ -9,6 +10,8 @@ export type ReconcileChain = {
   sharePrice(): Promise<bigint>;
   /** True once every signature given is finalized and succeeded; the real one waits up to `waitMs` for them. */
   finalized(signatures: string[], waitMs: number): Promise<boolean>;
+  /** 11-30 (scope C): the user's own wallet Unstakes after `sinceS` with their Withdraws (lib/stake-proof); null = unreadable (defer). */
+  walletUnstakes?(user: string, sinceS: number): Promise<WalletUnstakeProof[] | null>;
 };
 
 /** Share dust from share-price rounding on a stake; anything under this is not a stake or an unstake. */
@@ -109,10 +112,14 @@ export function previousDeferred(run: { ok: boolean | null; finishedAt: Date | n
   return Array.isArray(d) && d.every((k) => typeof k === "string") ? (d as string[]) : null;
 }
 
-export async function reconcileOwnStakes(a: { repo: Repo; chain: ReconcileChain; now: Date; deadlineMs?: number; previousDeferred?: string[] | null }): Promise<{ adjusted: string[]; skipped: string[]; deferred: string[] }> {
+/** 11-30 (scope B): users reconciled at once by the daily route; each user's own steps stay in order. */
+export const RECONCILE_CONCURRENCY = 8;
+
+export async function reconcileOwnStakes(a: { repo: Repo; chain: ReconcileChain; now: Date; deadlineMs?: number; previousDeferred?: string[] | null; concurrency?: number }): Promise<{ adjusted: string[]; skipped: string[]; deferred: string[]; healed?: string[] }> {
   const adjusted: string[] = [];
   const skipped: string[] = [];
   const deferred: string[] = [];
+  const healed: string[] = [];
   const deadline = a.deadlineMs ?? Number.POSITIVE_INFINITY;
   const sharePrice = await a.chain.sharePrice();
   // Every `sent` planting, any age: one whose send threw may still have landed, and the next planting run settles it (R499 F2).
@@ -120,21 +127,24 @@ export async function reconcileOwnStakes(a: { repo: Repo; chain: ReconcileChain;
   const unsettled = new Set((await a.repo.listSentPlantings(new Date(a.now.getTime() + 86_400_000))).map((p) => p.userPubkey));
   const plantSince = new Date(a.now.getTime() - PLANT_RECENT_MS);
   const planting = new Set((await Promise.all((["skr_plant_sent", "skr_planted"] as const).map((k) => a.repo.listEventsByKind(k, plantSince)))).flat().map((e) => e.userPubkey));
-  for (const user of reconcileOrder(await a.repo.listUsers(), a.previousDeferred ?? null, Math.floor(a.now.getTime() / 86_400_000))) {
+  // 11-30 (scope B): a pool of `concurrency` workers takes users in reconcileOrder; a user is still one sequential body (finality wait,
+  // ledger double read, the writes), so its invariants hold; the deadline still stops STARTING users, never cuts one mid-write.
+  const queue = reconcileOrder(await a.repo.listUsers(), a.previousDeferred ?? null, Math.floor(a.now.getTime() / 86_400_000));
+  const one = async (user: (typeof queue)[number]): Promise<void> => {
     if (Date.now() >= deadline) {
       deferred.push(user.seedVaultPubkey);
-      continue;
+      return;
     }
     try {
       if (planting.has(user.seedVaultPubkey)) {
         console.error(`reconcile: ${user.seedVaultPubkey} has an SKR planting from the last 15 minutes; deferred to the next run`);
         deferred.push(user.seedVaultPubkey);
-        continue;
+        return;
       }
       if (unsettled.has(user.seedVaultPubkey)) {
         console.error(`reconcile: ${user.seedVaultPubkey} has a planting still marked sent; deferred to the next run`);
         deferred.push(user.seedVaultPubkey);
-        continue;
+        return;
       }
       const ledger = async () => {
         const [plantings, withdrawals, adjustments] = await Promise.all([
@@ -146,7 +156,7 @@ export async function reconcileOwnStakes(a: { repo: Repo; chain: ReconcileChain;
       if (plantings.some((p) => p.sharesMinted === null)) {
         console.error(`reconcile: ${user.seedVaultPubkey} has a confirmed planting without minted shares; seed it (spikes/set-joined.ts) before this runs`);
         skipped.push(user.seedVaultPubkey);
-        continue;
+        return;
       }
       const since = a.now.getTime() - RECENT_MS;
       const sprouts = withdrawals.filter((w) => w.source === "sprouts");
@@ -161,27 +171,32 @@ export async function reconcileOwnStakes(a: { repo: Repo; chain: ReconcileChain;
         || (cancels.length > 0 && !(await a.chain.finalized(cancels, 0)))) {
         console.error(`reconcile: ${user.seedVaultPubkey} has Sprouts share moves not yet finalized; deferred to the next run`);
         deferred.push(user.seedVaultPubkey);
-        continue;
+        return;
       }
       const position = await a.chain.readPosition(user.seedVaultPubkey);
       // A pick, cancel or planting booked while we waited or read would be counted on one side only (R499 F3).
       if ((await ledger()).key !== key) {
         console.error(`reconcile: ${user.seedVaultPubkey} ledger moved during the read; deferred to the next run`);
         deferred.push(user.seedVaultPubkey);
-        continue;
+        return;
       }
       const expected = expectedShares(user.joinedShares, plantings, withdrawals, adjustments);
       const delta = position.shares - expected;
       if (delta > -DUST_SHARES && delta < DUST_SHARES) {
         await coverCooldown(a.repo, user.seedVaultPubkey, position);
-        continue;
+        return;
       }
       if (delta < 0n && position.unstakingRaw === 0n) {
         // Fewer shares with nothing in the cooldown: a lagging read, or a cooldown already withdrawn between two runs. Not a fact to book
-        // today (review I6); a real wallet unstake shows its cooldown on at least one daily run.
+        // today (review I6) WITHOUT proof. 11-30 (scope C): the chain's own proof of a wallet unstake already withdrawn heals it.
+        if (a.chain.walletUnstakes && (await healWithdrawnUnstakes({ repo: a.repo, chain: a.chain, user, position, delta, sharePrice, withdrawals, adjustments }))) {
+          healed.push(user.seedVaultPubkey);
+          adjusted.push(user.seedVaultPubkey);
+          return;
+        }
         console.error(`reconcile: ${user.seedVaultPubkey} shows ${-delta} fewer shares with nothing unstaking; deferred to the next run`);
         deferred.push(user.seedVaultPubkey);
-        continue;
+        return;
       }
       const amountRaw = sharesToRaw(delta < 0n ? -delta : delta, sharePrice);
       await a.repo.addStakeAdjustment({ userPubkey: user.seedVaultPubkey, kind: delta > 0n ? "own_stake" : "own_unstake", sharesDelta: delta, amountRaw, sharePrice });
@@ -202,6 +217,60 @@ export async function reconcileOwnStakes(a: { repo: Repo; chain: ReconcileChain;
       console.error(`reconcile: ${user.seedVaultPubkey} skipped: ${e instanceof Error ? e.message : String(e)}`);
       skipped.push(user.seedVaultPubkey);
     }
+  };
+  const workers = Array.from({ length: Math.max(1, a.concurrency ?? 1) }, async () => {
+    for (let u = queue.shift(); u !== undefined; u = queue.shift()) await one(u);
+  });
+  await Promise.all(workers);
+  return { adjusted, skipped, deferred, ...(healed.length ? { healed } : {}) };
+}
+
+/**
+ * 11-30 (Kimi share-gap scope C, his ruling "Build it now"): "fewer shares, nothing unstaking" healed only on proof. The user-stake
+ * account's history AFTER the user's last booked wallet unstake (or join) is read (every Unstake before a cooldown-path booking is
+ * inside the delta that booking took, and the joined snapshot holds everything before the join); every Unstake the USER signed, not cancelled, and
+ * followed by their Withdraw, that no withdrawal row already carries (by its unstake signature), is booked exactly as the cooldown path
+ * books a wallet unstake (an own_unstake adjustment for its exact shares from the instruction, a wallet withdrawal row fruit first), and
+ * the row is closed with the user's Withdraw. Only when those unstakes explain the whole drop: what is left over must be within dust or
+ * MORE shares (the user's own later stakes, booked as own_stake like any). An Unstake not yet withdrawn, an unreadable history, or a
+ * drop the proof does not cover: nothing is booked, the user stays deferred (never a phantom unstake booked on absence of evidence).
+ * Re-runs book nothing twice: each row carries its Unstake's signature (unique, 0009), and that signature is skipped next time.
+ */
+async function healWithdrawnUnstakes(a: {
+  repo: Repo; chain: ReconcileChain; user: UserRow; position: Position; delta: bigint; sharePrice: bigint; withdrawals: WithdrawalRow[]; adjustments: StakeAdjustmentRow[];
+}): Promise<boolean> {
+  const who = a.user.seedVaultPubkey;
+  const lastWalletUnstakeMs = Math.max(
+    a.user.createdAt.getTime(),
+    ...a.adjustments.filter((x) => x.kind === "own_unstake").map((x) => x.ts.getTime()),
+    ...a.withdrawals.filter((w) => w.source === "wallet").map((w) => w.unstakeTs.getTime()),
+  );
+  const proofs = await a.chain.walletUnstakes!(who, Math.floor(lastWalletUnstakeMs / 1000));
+  if (!proofs) return false;
+  const known = new Set(a.withdrawals.map((w) => w.unstakeSignature).filter((s): s is string => s !== null));
+  const candidates = proofs.filter((p) => !known.has(p.unstakeSignature) && p.ts * 1000 > lastWalletUnstakeMs);
+  if (candidates.length === 0 || candidates.some((p) => p.withdrawSignature === null)) return false;
+  const unstaked = candidates.reduce((s, p) => s + p.shares, 0n);
+  const rest = a.delta + unstaked;
+  if (rest <= -DUST_SHARES) return false;   // the proof does not cover the whole drop
+  const laterStakes = rest >= DUST_SHARES ? rest : 0n;
+  let remaining = unstaked;
+  for (const p of [...candidates].sort((x, y) => x.ts - y.ts)) {
+    const amountRaw = sharesToRaw(p.shares, a.sharePrice);
+    // Fruit first [A15], earned as it stood before this unstake: today's shares less the later own stakes, plus this and later unstakes.
+    const before = { ...a.position, shares: a.position.shares - laterStakes + remaining };
+    const earnedNow = (await potForUser(a.repo, a.user, { position: before, sharePrice: a.sharePrice })).skrEarnedRaw;
+    const principalRaw = amountRaw > earnedNow ? amountRaw - earnedNow : 0n;
+    // The row first (insert-once on the signature), then the adjustment: a crash between them leaves a known row and an unexplained
+    // drop, which defers (logged), never a second booking.
+    const row = await a.repo.insertWithdrawal({ userPubkey: who, asset: "SKR", source: "wallet", unstakeSignature: p.unstakeSignature, sharesUnstaked: p.shares, amountRaw, principalRaw, unstakeTs: new Date(p.ts * 1000) });
+    await a.repo.setWithdrawalDone(row.id, p.withdrawSignature!, p.withdrawnRaw ?? amountRaw);
+    await a.repo.addStakeAdjustment({ userPubkey: who, kind: "own_unstake", sharesDelta: -p.shares, amountRaw, sharePrice: a.sharePrice });
+    remaining -= p.shares;
   }
-  return { adjusted, skipped, deferred };
+  if (laterStakes > 0n) {
+    await a.repo.addStakeAdjustment({ userPubkey: who, kind: "own_stake", sharesDelta: laterStakes, amountRaw: sharesToRaw(laterStakes, a.sharePrice), sharePrice: a.sharePrice });
+  }
+  console.error(`reconcile: ${who} healed ${candidates.length} wallet unstake(s) already withdrawn (${unstaked} shares, proof ${candidates.map((p) => p.unstakeSignature.slice(0, 8)).join(",")})${laterStakes > 0n ? ` and ${laterStakes} shares of own stakes` : ""}`);
+  return true;
 }

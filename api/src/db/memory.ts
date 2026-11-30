@@ -89,6 +89,22 @@ export class MemoryRepo implements Repo {
     const r = this.cronRuns.get(day);
     return r ? { ...r } : null;
   }
+  /** 0016's claim_reconcile_run: the same rules as claim_cron_run, its own table. */
+  reconcileRuns = new Map<string, { startedAt: Date; finishedAt: Date | null; ok: boolean | null; summary: unknown }>();
+  async claimReconcileRun(day: string, now: Date, staleBefore: Date) {
+    const r = this.reconcileRuns.get(day);
+    if (r && r.finishedAt === null && r.startedAt >= staleBefore) return false;
+    this.reconcileRuns.set(day, { startedAt: now, finishedAt: null, ok: null, summary: null });
+    return true;
+  }
+  async finishReconcileRun(day: string, ok: boolean, summary: unknown, now: Date, startedAt: Date) {
+    const r = this.reconcileRuns.get(day);
+    if (r && r.startedAt.getTime() === startedAt.getTime()) Object.assign(r, { finishedAt: now, ok, summary });
+  }
+  async getReconcileRun(day: string) {
+    const r = this.reconcileRuns.get(day);
+    return r ? { ...r } : null;
+  }
   /** 0014's claim_swap_check_run: the same rules as claim_cron_run, its own table. */
   swapCheckRuns = new Map<string, { startedAt: Date; finishedAt: Date | null; ok: boolean | null; summary: unknown }>();
   async claimSwapCheckRun(day: string, now: Date, staleBefore: Date) {
@@ -546,7 +562,8 @@ export class MemoryRepo implements Repo {
     // Mirrors withdrawals_unstake_signature_once (0009): the same signature answers the row already there.
     const had = w.unstakeSignature !== null ? await this.withdrawalBySignature(w.unstakeSignature) : null;
     if (had) return had;
-    const row: T.WithdrawalRow = { ...w, id: id(), unstakeTs: new Date(), withdrawSignature: null, cancelSignature: null, amountOutRaw: null, rewardDeltaRaw: null, skippedAt: null };
+    const { unstakeTs, ...rest } = w;
+    const row: T.WithdrawalRow = { ...rest, id: id(), unstakeTs: unstakeTs ?? new Date(), withdrawSignature: null, cancelSignature: null, amountOutRaw: null, rewardDeltaRaw: null, skippedAt: null };
     this.withdrawals.set(row.id, row);
     return row;
   }
