@@ -2067,6 +2067,15 @@ describe("first planting (owner 10-22): 50 cents for a user who never planted; t
     expect(r.planted.length).toBe(1);
   });
 
+  it("kimi re-check: in an hourly pass only the LISTING is tolerated; a booking write that throws still fails the pass", async () => {
+    const repo = await seeded([83, 62, 70]);
+    await runPlanting({ repo, now: NOW, chain: fakeChain({ sendPlanting: async () => { throw new Error("timeout"); } }) });
+    vi.spyOn(repo, "bumpLedger").mockRejectedValueOnce(new Error("db down"));
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(runPlanting({ repo, now: new Date(NOW.getTime() + 10 * 60_000), chain: fakeChain({ signatureStatus: async () => "confirmed" }), only: "first" })).rejects.toThrow("db down");
+    err.mockRestore();
+  });
+
   it("kimi e: a rescue pass fails a never-landed send and releases its round-ups, but does not pull that user again in the same pass", async () => {
     const repo = await seeded([83, 62, 70]);
     await runPlanting({ repo, now: NOW, chain: fakeChain({ sendPlanting: async () => { throw new Error("timeout"); } }) });

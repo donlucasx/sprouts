@@ -157,15 +157,7 @@ async function runPlantingIn(a: RunArgs, deadline: number): Promise<{ planted: P
   // round-ups released within the hour instead of at the next daily run (a never-planted user then plants in this same pass). Only
   // rows older than RECONCILE_AFTER_MS are read, and settleSentPlanting makes an overlap with the daily run book a planting once.
   // 11-24: a rescue pass makes no resumes (the daily run did them).
-  if (a.only === undefined) await reconcileSentPlantings(a);
-  else {
-    // An hourly pass never reconciled before 11-30: a failed listing must not cost it its plantings (the daily run reconciles anyway).
-    try {
-      await reconcileSentPlantings(a);
-    } catch (e) {
-      console.error(`sent plantings not reconciled in this ${a.only} pass (${message(e)}); left to the next pass`);
-    }
-  }
+  await reconcileSentPlantings(a);
   if (a.only !== "rescue") await resumePausedWallets(a);
 
   // Read once per run (T8 carry): the leash config, today's and yesterday's venue rows, the lending prices.
@@ -352,11 +344,21 @@ export async function firstPlantingWallets(repo: Repo, wallets: WalletRow[]): Pr
 }
 
 /** A planting recorded as `sent` whose send threw: the chain decides whether it landed. */
-async function reconcileSentPlantings(a: { repo: Repo; now: Date; chain: Chain }) {
-  for (const p of await a.repo.listSentPlantings(new Date(a.now.getTime() - RECONCILE_AFTER_MS))) {
+async function reconcileSentPlantings(a: { repo: Repo; now: Date; chain: Chain; only?: RunMode["only"] }) {
+  let sent: PlantingRow[];
+  try {
+    sent = await a.repo.listSentPlantings(new Date(a.now.getTime() - RECONCILE_AFTER_MS));
+  } catch (e) {
+    // Kimi 11-30: an hourly pass (which never reconciled before) must not lose its plantings to a failed LISTING; the daily run still
+    // fails loud. Only the listing is tolerated: a booking write below still throws, as before.
+    if (a.only === undefined) throw e;
+    console.error(`sent plantings not listed in this ${a.only} pass (${message(e)}); left to the next pass`);
+    return;
+  }
+  for (const p of sent) {
     if (!p.signature) continue;
     // Kimi M4: only the status READ is tolerated: a throw skips that planting (it stays `sent`, retried next run). The writes below
-    // are NOT caught: bookConfirmed sets `confirmed` first, so a swallowed throw would lose its ledger bump for good.
+    // are NOT caught: settleSentPlanting sets `confirmed` first, so a swallowed throw would lose its ledger bump for good.
     let status: Awaited<ReturnType<Chain["signatureStatus"]>>;
     try {
       status = await a.chain.signatureStatus(p.signature);
