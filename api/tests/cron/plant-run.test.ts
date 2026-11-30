@@ -593,9 +593,10 @@ describe("runPlanting", () => {
   // which also counts toward the three-strikes stop. Once sent, an error is "send unknown": the next run reconciles it by signature.
   it("an error after the send is send unknown, not build failed, and the next run books it", async () => {
     const repo = await seeded([83, 62, 70]);
-    const setStatus = repo.setPlantingStatus.bind(repo);
+    // 11-30: the first write after the send is the conditional settle (it used to be bookConfirmed's setPlantingStatus).
+    const settle = repo.settleSentPlanting.bind(repo);
     let fail = true;
-    repo.setPlantingStatus = async (id, st) => { if (fail) { fail = false; throw new TypeError("fetch failed"); } return setStatus(id, st); };
+    repo.settleSentPlanting = async (id, st) => { if (fail) { fail = false; throw new TypeError("fetch failed"); } return settle(id, st); };
     const chain = fakeChain({ signatureStatus: async () => "confirmed" });
     const r = await runPlanting({ repo, now: NOW, chain });
     expect(r.skipped).toEqual([{ wallet: "W", reason: "send unknown" }]);

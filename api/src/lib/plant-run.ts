@@ -378,7 +378,7 @@ async function reconcileSentPlantings(a: { repo: Repo; now: Date; chain: Chain }
 
 /** The one place a planting becomes confirmed: status, the ledger from the recorded legs, the shares it minted [A16], then what each leg landed [R141]. */
 async function bookConfirmed(repo: Repo, chain: Chain, p: PlantingRow, outBefore: bigint | null = null) {
-  await repo.setPlantingStatus(p.id, "confirmed");
+  // 11-30: the caller has already moved the row to `confirmed` with settleSentPlanting (the one conditional write; no second one here).
   let legs: PlantingLegRow[] | null = null;
   try {
     legs = await repo.plantingLegs(p.id);
