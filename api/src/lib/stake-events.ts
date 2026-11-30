@@ -104,18 +104,17 @@ type JsonTx = {
 const PAGE = 1000;
 const MAX_PAGES = 20;
 
-export type EventRead = { events: StakeEvent[]; cursor: { signature: string; ts: number } | null; txsRead: number; backlog: number; sameSecondAsGenesis: boolean };
+export type EventRead = { events: StakeEvent[]; cursor: { signature: string; ts: number } | null; txsRead: number; backlog: number };
 
 /**
  * The user's events after the cursor (or, with none, after `genesisS`), oldest first, at most `maxTxs` transactions; the cursor returned is
  * the last transaction read (resume point), `backlog` how many newer ones are left for the next run. Null on any partial or failed read.
  */
-export async function readStakeEvents(user: string, after: { cursor: string | null; genesisS: number }, maxTxs: number): Promise<EventRead | null> {
+export async function readStakeEvents(user: string, after: { cursor: string | null; cursorTs?: number | null; genesisS: number }, maxTxs: number): Promise<EventRead | null> {
   try {
     const pda = await userStakePda(user as Address);
     const sigs: { signature: string; ts: number }[] = [];
     let before: string | undefined;
-    let sameSecond = false;
     let complete = false;
     for (let i = 0; i < MAX_PAGES && !complete; i++) {
       const page = await rpc().getSignaturesForAddress(pda, {
@@ -125,7 +124,10 @@ export async function readStakeEvents(user: string, after: { cursor: string | nu
         if (s.err !== null) continue;
         if (s.blockTime === null) return null;
         const ts = Number(s.blockTime);
-        if (!after.cursor && ts <= after.genesisS) { if (ts === after.genesisS) sameSecond = true; continue; }
+        if (!after.cursor && ts <= after.genesisS) continue;
+        // Kimi code 7c: a cursor the RPC no longer knows makes `until` a no-op and returns the whole history, which would be added onto the
+        // stored sums twice. Anything older than the cursor's own time means exactly that: unreadable, the state untouched.
+        if (after.cursor && after.cursorTs != null && ts < after.cursorTs) return null;
         sigs.push({ signature: String(s.signature), ts });
       }
       const last = page.at(-1);
@@ -152,7 +154,7 @@ export async function readStakeEvents(user: string, after: { cursor: string | nu
       events.push(...evs);
     }
     const lastTaken = take.at(-1);
-    return { events, cursor: lastTaken ? { signature: lastTaken.signature, ts: lastTaken.ts } : null, txsRead: take.length, backlog: sigs.length - take.length, sameSecondAsGenesis: sameSecond };
+    return { events, cursor: lastTaken ? { signature: lastTaken.signature, ts: lastTaken.ts } : null, txsRead: take.length, backlog: sigs.length - take.length };
   } catch (e) {
     console.error(`stake events of ${user} unreadable: ${e instanceof Error ? e.message : String(e)}`);
     return null;

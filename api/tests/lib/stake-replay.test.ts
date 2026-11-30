@@ -9,7 +9,7 @@ const evt = (signature: string, ts: number, kind: StakeEvent["kind"], shares: bi
 
 /** A fake history: the reader returns events after the cursor (or after genesis), oldest first, at most maxTxs transactions. */
 /** The account's history always starts with the stake behind the joined snapshot (1,000 shares, the user's own). */
-function history(later: StakeEvent[], sameSecond = false) {
+function history(later: StakeEvent[]) {
   const evs = [evt("join0", 0, "Staked", 1_000n), ...later];
   const reads: { cursor: string | null; max: number }[] = [];
   const readEvents: ReplayArgs["readEvents"] = async (_u, after, max) => {
@@ -17,7 +17,7 @@ function history(later: StakeEvent[], sameSecond = false) {
     const sigs = [...new Set(evs.map((e) => e.signature))];
     const start = after.cursor ? sigs.indexOf(after.cursor) + 1 : 0;
     const take = sigs.slice(start, start + max);
-    const r: EventRead = { events: evs.filter((e) => take.includes(e.signature)), cursor: take.length ? { signature: take.at(-1)!, ts: evs.find((e) => e.signature === take.at(-1))!.ts } : null, txsRead: take.length, backlog: sigs.length - start - take.length, sameSecondAsGenesis: sameSecond && !after.cursor };
+    const r: EventRead = { events: evs.filter((e) => take.includes(e.signature)), cursor: take.length ? { signature: take.at(-1)!, ts: evs.find((e) => e.signature === take.at(-1))!.ts } : null, txsRead: take.length, backlog: sigs.length - start - take.length };
     return r;
   };
   return { readEvents, reads };

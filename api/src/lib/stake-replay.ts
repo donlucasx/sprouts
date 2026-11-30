@@ -23,7 +23,7 @@ const short = (k: string) => `${k.slice(0, 4)}…${k.slice(-3)}`;
 
 export type ReplayArgs = {
   repo: Repo; deadlineMs: number; concurrency: number; maxTxsPerUser: number; maxTxsPerRun: number;
-  readEvents(user: string, after: { cursor: string | null; genesisS: number }, maxTxs: number): Promise<EventRead | null>;
+  readEvents(user: string, after: { cursor: string | null; cursorTs: number | null; genesisS: number }, maxTxs: number): Promise<EventRead | null>;
   readPosition(user: string): Promise<Position>;
 };
 
@@ -38,7 +38,7 @@ export async function shadowReplay(a: ReplayArgs): Promise<ReplaySummary> {
     if (Date.now() >= a.deadlineMs || budget <= 0) { out.notStarted++; return; }
     const cap = Math.min(a.maxTxsPerUser, budget);
     budget -= cap;   // reserved now (workers run at once); what it did not use is given back below
-    const read = await a.readEvents(who, { cursor: was?.cursorSignature ?? null, genesisS: 0 }, cap).catch(() => null);
+    const read = await a.readEvents(who, { cursor: was?.cursorSignature ?? null, cursorTs: was?.cursorTs ? Math.floor(was.cursorTs.getTime() / 1000) : null, genesisS: 0 }, cap).catch(() => null);
     if (!read) { budget += cap; out.unreadable++; return; }
     budget += cap - read.txsRead;
     const [plantings, withdrawals, adjustments] = await Promise.all([a.repo.listConfirmedPlantings(who), a.repo.listWithdrawals(who, 10_000), a.repo.listStakeAdjustments(who)]);
