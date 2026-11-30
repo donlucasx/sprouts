@@ -67,6 +67,9 @@ describe("stake events", () => {
     expect(eventsOf(wrongParent, USER, PDA)).toEqual([]);
     const hostileParent: RawStakeTx = { signature: "S", ts: 1, keys: KEYS, top: [{ programIdIndex: 1, data: cat(STAKE_DISCRIMINATOR) }], inner: [{ index: 0, instructions: [{ programIdIndex: 0, data: ev("Staked", { shares: 9n }), stackHeight: 2 }] }] };
     expect(eventsOf(hostileParent, USER, PDA)).toEqual([]);
+    // a deep event (depth 3) with no invoker one level up is never credited to the top-level instruction
+    const orphan = tx("Staked", { shares: 9n }); orphan.inner[0].instructions[0].stackHeight = 3;
+    expect(eventsOf(orphan, USER, PDA)).toEqual([]);
     const underHostile = tx("Staked", { shares: 9n }); underHostile.inner[0].instructions[0].programIdIndex = 1;
     expect(eventsOf(underHostile, USER, PDA)).toEqual([]);
   });
