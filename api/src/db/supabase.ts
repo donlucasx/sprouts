@@ -151,6 +151,22 @@ export class SupabaseRepo implements Repo {
     return { startedAt: new Date(r.started_at), finishedAt: r.finished_at ? new Date(r.finished_at) : null, ok: r.ok, summary: r.summary };
   }
 
+  async listStakeReplays() {
+    return this.manyPaged(() => this.db.from("stake_replay").select().order("user_pubkey"), (r) => ({
+      userPubkey: String(r.user_pubkey), cursorSignature: (r.cursor_signature as string | null) ?? null, cursorTs: r.cursor_ts ? new Date(String(r.cursor_ts)) : null,
+      replayShares: BigInt(String(r.replay_shares)), ownNetShares: BigInt(String(r.own_net_shares)), sproutsNetShares: BigInt(String(r.sprouts_net_shares)),
+      status: (r.status === "needs_seed" ? "needs_seed" : "ok") as "ok" | "needs_seed", updatedAt: new Date(String(r.updated_at)),
+    }));
+  }
+
+  async putStakeReplay(x: Omit<T.StakeReplayRow, "updatedAt">) {
+    const { error } = await this.db.from("stake_replay").upsert({
+      user_pubkey: x.userPubkey, cursor_signature: x.cursorSignature, cursor_ts: x.cursorTs?.toISOString() ?? null, replay_shares: x.replayShares.toString(),
+      own_net_shares: x.ownNetShares.toString(), sprouts_net_shares: x.sproutsNetShares.toString(), status: x.status, updated_at: new Date().toISOString(),
+    }, { onConflict: "user_pubkey" });
+    if (error) throw new Error(error.message);
+  }
+
   async claimReconcileRun(day: string, now: Date, staleBefore: Date) {
     const { data, error } = await this.db.rpc("claim_reconcile_run", { p_day: day, p_now: now.toISOString(), p_stale_before: staleBefore.toISOString() });
     if (error) throw new Error(error.message);

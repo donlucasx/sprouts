@@ -89,6 +89,13 @@ export class MemoryRepo implements Repo {
     const r = this.cronRuns.get(day);
     return r ? { ...r } : null;
   }
+  stakeReplays = new Map<string, T.StakeReplayRow>();
+  async listStakeReplays() {
+    return [...this.stakeReplays.values()].map((r) => ({ ...r }));
+  }
+  async putStakeReplay(x: Omit<T.StakeReplayRow, "updatedAt">) {
+    this.stakeReplays.set(x.userPubkey, { ...x, updatedAt: new Date() });
+  }
   /** 0016's claim_reconcile_run: the same rules as claim_cron_run, its own table. */
   reconcileRuns = new Map<string, { startedAt: Date; finishedAt: Date | null; ok: boolean | null; summary: unknown }>();
   async claimReconcileRun(day: string, now: Date, staleBefore: Date) {

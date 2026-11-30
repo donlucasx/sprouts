@@ -11,6 +11,8 @@ import { readPosition, sharePrice } from "@/lib/staking";
 import { signaturesFinalized } from "@/lib/finality";
 import { readWalletUnstakes } from "@/lib/stake-proof";
 import { previousDeferred, reconcileOwnStakes, RECONCILE_CONCURRENCY } from "@/lib/reconcile";
+import { readStakeEvents } from "@/lib/stake-events";
+import { shadowReplay, type ReplaySummary } from "@/lib/stake-replay";
 
 export const runtime = "nodejs";
 /**
@@ -22,6 +24,11 @@ export const runtime = "nodejs";
 export const maxDuration = 800;
 /** No user is started past this many ms from the route's start (a user's finality wait is at most 30 s, its writes a few more). */
 const RECONCILE_DEADLINE_MS = 700_000;
+/** 11-30 (stake-replay scope item 2): the shadow replay runs AFTER the reconcile (it compares with booked facts), starting no user past
+ *  this, with a transaction budget per user and per run; what it does not reach resumes from each user's cursor the next day. */
+const REPLAY_DEADLINE_MS = 760_000;
+const REPLAY_TXS_PER_USER = 300;
+const REPLAY_TXS_PER_RUN = 8_000;
 /** The lock: a claimed run not finished after this long died (limit 800 s), so its day can be claimed again. */
 const RUN_STALE_MS = 15 * 60_000;
 
@@ -59,10 +66,21 @@ export async function GET(request: Request) {
       repo, now, deadlineMs: startedMs + RECONCILE_DEADLINE_MS, previousDeferred: lastDeferred, concurrency: RECONCILE_CONCURRENCY,
       chain: { readPosition: (u) => readPosition(address(u), "finalized"), sharePrice, finalized: signaturesFinalized, walletUnstakes: readWalletUnstakes },
     });
+    // SHADOW (nothing booked, nothing users see): its failure is logged and recorded as null, never fails the reconcile.
+    let replay: ReplaySummary | null = null;
+    try {
+      replay = await shadowReplay({
+        repo, deadlineMs: startedMs + REPLAY_DEADLINE_MS, concurrency: RECONCILE_CONCURRENCY, maxTxsPerUser: REPLAY_TXS_PER_USER, maxTxsPerRun: REPLAY_TXS_PER_RUN,
+        readEvents: readStakeEvents, readPosition: (u) => readPosition(address(u), "finalized"),
+      });
+      console.log(`stake replay (shadow): checked ${replay.checked}, exact ${replay.exact}, mismatched ${replay.mismatched.length}, unreadable ${replay.unreadable}, backlog ${replay.backlog}, needs seed ${replay.needsSeed}, not started ${replay.notStarted}, txs ${replay.txs}`);
+    } catch (e) {
+      console.error(`stake replay (shadow) failed: ${errorText(e)}`);
+    }
     await flushHeliusCredits(repo, now).catch((e) => { console.error(`reconcile: helius credits not flushed: ${errorText(e)}`); });
     console.log(`reconcile: adjusted ${reconciled.adjusted.length} (healed ${reconciled.healed?.length ?? 0}), skipped ${reconciled.skipped.length}, deferred ${reconciled.deferred.length}`);
     // The shape the plant run wrote (summary.reconciled), so previousDeferred and anything reading it work unchanged.
-    const record = { reconciled, seconds: Math.round((Date.now() - startedMs) / 1000) };
+    const record = { reconciled, replay, seconds: Math.round((Date.now() - startedMs) / 1000) };
     await finishRun(repo, day, now, true, record);
     return NextResponse.json(json(record));
   } catch (e) {

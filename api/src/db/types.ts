@@ -114,6 +114,9 @@ export type WithdrawalRow = {
   skippedAt: Date | null;
 };
 
+/** 11-30 (0017): the SKR history replay's state per user (shadow): resume point and running share sums since the join. */
+export type StakeReplayRow = { userPubkey: string; cursorSignature: string | null; cursorTs: Date | null; replayShares: bigint; ownNetShares: bigint; sproutsNetShares: bigint; status: "ok" | "needs_seed"; updatedAt: Date };
+
 export type StakeAdjustmentRow = { id: string; userPubkey: string; ts: Date; kind: "own_stake" | "own_unstake"; sharesDelta: bigint; amountRaw: bigint; sharePrice: bigint };
 
 /** One sign-in on one device (R84): the token itself is never stored, only its SHA-256. */

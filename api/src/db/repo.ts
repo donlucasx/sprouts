@@ -183,6 +183,9 @@ export interface Repo {
   claimReconcileRun(day: string, now: Date, staleBefore: Date): Promise<boolean>;
   finishReconcileRun(day: string, ok: boolean, summary: unknown, now: Date, startedAt: Date): Promise<void>;
   getReconcileRun(day: string): Promise<{ startedAt: Date; finishedAt: Date | null; ok: boolean | null; summary: unknown } | null>;
+  /** 11-30 (0017): the SKR history replay's state (shadow), every user's row; and one row written (upsert). */
+  listStakeReplays(): Promise<T.StakeReplayRow[]>;
+  putStakeReplay(row: Omit<T.StakeReplayRow, "updatedAt">): Promise<void>;
   /** 11-28 (0015): the cross-instance cache (lib/shared-cache.ts). A row past its expiry may still come back; the caller judges it. */
   getSharedCache(key: string): Promise<{ value: unknown; expiresAt: Date } | null>;
   /** Writes (or replaces) one entry; `pruneBefore` set: rows that expired before it are deleted too. */

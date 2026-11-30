@@ -9,6 +9,9 @@ const { alertMock } = vi.hoisted(() => ({ alertMock: vi.fn(async (_a: unknown) =
 vi.mock("@/lib/founder-alert", async (orig) => ({ ...(await orig<object>()), alertFounder: alertMock }));
 vi.mock("@/lib/helius-credits", () => ({ flushHeliusCredits: vi.fn(async () => {}) }));
 vi.mock("@/lib/stake-proof", () => ({ readWalletUnstakes: vi.fn(async () => []) }));
+const { replayMock } = vi.hoisted(() => ({ replayMock: vi.fn(async (_a: unknown) => ({ checked: 1, exact: 1, unreadable: 0, backlog: 0, needsSeed: 0, notStarted: 0, txs: 2, mismatched: [] })) }));
+vi.mock("@/lib/stake-replay", () => ({ shadowReplay: replayMock }));
+vi.mock("@/lib/stake-events", () => ({ readStakeEvents: vi.fn() }));
 vi.mock("@/lib/reconcile", async (orig) => ({
   ...(await orig<typeof import("@/lib/reconcile")>()),
   reconcileOwnStakes: vi.fn(async () => ({ adjusted: ["A"], skipped: [], deferred: ["D1"], healed: ["A"] })),
@@ -50,6 +53,27 @@ describe("11-30 (Kimi share-gap scope B): /api/cron/reconcile", () => {
     expect(rec.ok).toBe(true);
     expect((rec.summary as { reconciled: { deferred: string[]; healed: string[] } }).reconciled).toEqual({ adjusted: ["A"], skipped: [], deferred: ["D1"], healed: ["A"] });
     expect(repo.cronRuns.size).toBe(0);   // never the plant run's table (the Daily-job light reads it)
+  });
+
+  it("11-30 (stake-replay scope 2): the shadow replay runs after the reconcile, with its own 760 s start deadline, and is recorded", async () => {
+    const order: string[] = [];
+    vi.mocked(reconcileOwnStakes).mockImplementationOnce(async () => { order.push("reconcile"); return { adjusted: [], skipped: [], deferred: [] }; });
+    replayMock.mockImplementationOnce(async (_a: unknown) => { order.push("replay"); return { checked: 3, exact: 3, unreadable: 0, backlog: 0, needsSeed: 0, notStarted: 0, txs: 5, mismatched: [] }; });
+    const before = Date.now();
+    await get();
+    expect(order).toEqual(["reconcile", "replay"]);
+    const a = replayMock.mock.calls.at(-1)![0] as { deadlineMs: number };
+    expect(a.deadlineMs - before).toBeGreaterThanOrEqual(759_000);
+    expect((repo.reconcileRuns.get(dayOf(new Date()))!.summary as { replay: { exact: number } }).replay.exact).toBe(3);
+  });
+
+  it("a failed shadow replay is recorded as null and never fails the reconcile", async () => {
+    replayMock.mockRejectedValueOnce(new Error("no table"));
+    const res = await get();
+    expect(res.status).toBe(200);
+    const rec = repo.reconcileRuns.get(dayOf(new Date()))!;
+    expect(rec.ok).toBe(true);
+    expect((rec.summary as { replay: unknown }).replay).toBeNull();
   });
 
   it("yesterday's deferred users go first: from its own record, else from the plant run's (where it ran until 11-30)", async () => {
