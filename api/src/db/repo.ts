@@ -79,6 +79,9 @@ export interface Repo {
 
   insertPlanting(p: NewPlanting, legs: Omit<T.PlantingLegRow, "plantingId">[]): Promise<T.PlantingRow>;
   setPlantingStatus(id: string, status: T.PlantingStatus, signature?: string): Promise<void>;
+  /** 11-30 (Kimi sent-reconcile scope, guard 1): moves a planting out of `sent` only if it is still `sent`; true when THIS call did it.
+   *  Two reconcilers that overlap (an hourly pass and the daily run) can then never both book one planting. */
+  settleSentPlanting(id: string, status: "confirmed" | "failed"): Promise<boolean>;
   setPlantingShares(plantingId: string, p: { before: bigint | null; after: bigint; minted: bigint }): Promise<void>;
   /** R141: the leg's amount becomes what landed, once read after confirmation. */
   setLegAmountOut(plantingId: string, asset: LiveAsset, amountOutRaw: bigint): Promise<void>;

@@ -153,8 +153,11 @@ async function runPlantingIn(a: RunArgs, deadline: number): Promise<{ planted: P
   const planted: Planted[] = [];
   const skipped: Skipped[] = [];
 
-  // 11-24: a rescue pass is like a first-only one: no reconcile (the daily run's job), and no resumes (the daily run did them).
-  if (a.only === undefined) await reconcileSentPlantings(a);
+  // 11-30 (Kimi sent-reconcile scope): every pass reconciles stale `sent` plantings, so a send that never landed is failed and its
+  // round-ups released within the hour instead of at the next daily run (a never-planted user then plants in this same pass). Only
+  // rows older than RECONCILE_AFTER_MS are read, and settleSentPlanting makes an overlap with the daily run book a planting once.
+  // 11-24: a rescue pass makes no resumes (the daily run did them).
+  await reconcileSentPlantings(a);
   if (a.only !== "rescue") await resumePausedWallets(a);
 
   // Read once per run (T8 carry): the leash config, today's and yesterday's venue rows, the lending prices.
@@ -354,10 +357,11 @@ async function reconcileSentPlantings(a: { repo: Repo; now: Date; chain: Chain }
       continue;
     }
     if (status === "confirmed") {
+      if (!(await a.repo.settleSentPlanting(p.id, "confirmed"))) continue; // another reconciler booked it
       await bookConfirmed(a.repo, a.chain, p);
       console.error(`planting ${p.id} for ${p.walletPubkey} reconciled: confirmed on chain (${p.signature})`);
     } else if (status === "failed" || a.now.getTime() - p.ts.getTime() >= GIVE_UP_AFTER_MS) {
-      await a.repo.setPlantingStatus(p.id, "failed");
+      if (!(await a.repo.settleSentPlanting(p.id, "failed"))) continue; // another reconciler settled it
       await a.repo.releaseSwaps(p.id);
       console.error(`planting ${p.id} for ${p.walletPubkey} reconciled: ${status === "failed" ? "failed on chain" : "never landed"}; round-ups released`);
     }

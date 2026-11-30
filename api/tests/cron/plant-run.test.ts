@@ -1970,18 +1970,79 @@ describe("first planting (owner 10-22): 50 cents for a user who never planted; t
     expect(await runPlanting({ repo: sent, now: NOW, chain: fakeChain(), only: "first" })).toEqual({ planted: [], skipped: [] });
   });
 
-  it("first-only mode never reconciles a `sent` planting (the daily run's job): no status read, the row stays sent", async () => {
+  // 11-30 (Kimi sent-reconcile scope): every pass reconciles stale `sent` plantings (was: the daily run only, so an expired send sat a day).
+  it("first-only mode reconciles another user's stale `sent` planting too", async () => {
     const repo = await seeded([25, 35]);
-    const other = "U2";
-    await repo.upsertUser({ seedVaultPubkey: other, sgtMint: "M2", skrName: null });
-    const p = await repo.insertPlanting({ userPubkey: other, walletPubkey: "W2", signature: "old", usdcPulledCents: 200, networkFeeCents: 0, status: "sent", aiLine: null, ts: new Date(NOW.getTime() - 3_600_000) }, []);
+    await repo.upsertUser({ seedVaultPubkey: "U2", sgtMint: "M2", skrName: null });
+    const p = await repo.insertPlanting({ userPubkey: "U2", walletPubkey: "W2", signature: "old", usdcPulledCents: 200, networkFeeCents: 0, status: "sent", aiLine: null, ts: new Date(NOW.getTime() - 3_600_000) }, []);
     const { chain, calls } = counting({ signatureStatus: async () => "confirmed" });
     await runPlanting({ repo, now: NOW, chain, only: "first" });
-    expect(calls.statusReads).toBe(0);
-    expect(repo.plantings.get(p.id)!.status).toBe("sent");
-    // ...and the daily run still does reconcile it.
-    await runPlanting({ repo, now: NOW, chain });
+    expect(calls.statusReads).toBe(1);
     expect(repo.plantings.get(p.id)!.status).toBe("confirmed");
+  });
+
+  it("kimi a: a first pass books a stale send that landed exactly once (ledger bumped once, nothing re-pulled)", async () => {
+    const repo = await seeded([83, 62, 70]);
+    await runPlanting({ repo, now: NOW, chain: fakeChain({ sendPlanting: async () => { throw new Error("timeout"); } }) });
+    const later = new Date(NOW.getTime() + 10 * 60_000);
+    const r = await runPlanting({ repo, now: later, chain: fakeChain({ signatureStatus: async () => "confirmed" }), only: "first" });
+    expect(r.planted).toEqual([]);
+    expect([...repo.plantings.values()].filter((p) => !p.signature?.startsWith("past-"))[0].status).toBe("confirmed");
+    expect(((await repo.getWallet("W"))!.ledgerCents.SKR ?? 0)).toBe(215);
+  });
+
+  it("kimi a+d: a never-planted user's send that never landed is failed after 30 min and the same first pass plants them again", async () => {
+    const repo = await seeded([25, 35]);
+    await runPlanting({ repo, now: NOW, chain: fakeChain({ sendPlanting: async () => { throw new Error("timeout"); } }), only: "first" });
+    expect([...repo.plantings.values()].map((p) => p.status)).toEqual(["sent"]);
+    const later = new Date(NOW.getTime() + 31 * 60_000);
+    const r = await runPlanting({ repo, now: later, chain: fakeChain({ signatureStatus: async () => "pending" }), only: "first" });
+    expect([...repo.plantings.values()].map((p) => p.status).sort()).toEqual(["confirmed", "failed"]);
+    expect(r.planted.length).toBe(1);
+    expect(confirmed(repo).length).toBe(1);
+    expect((await repo.unplantedSwaps("W")).length).toBe(0);
+  });
+
+  it("kimi b: a `sent` planting younger than 5 minutes is not read or touched by any pass", async () => {
+    const repo = await seeded([]);
+    const p = await repo.insertPlanting({ userPubkey: "U", walletPubkey: "W", signature: "fresh", usdcPulledCents: 60, networkFeeCents: 0, status: "sent", aiLine: null, ts: new Date(NOW.getTime() - 2 * 60_000) }, []);
+    for (const only of ["first", "rescue", undefined] as const) {
+      const { chain, calls } = counting({ signatureStatus: async () => "failed" });
+      await runPlanting({ repo, now: NOW, chain, only, ...(only === "rescue" ? { rescue: { wallets: ["W"], since: NOW } } : {}) });
+      expect(calls.statusReads).toBe(0);
+    }
+    expect(repo.plantings.get(p.id)!.status).toBe("sent");
+  });
+
+  it("kimi c: an hourly pass and the daily run reconciling one landed send at once book it once", async () => {
+    const repo = await seeded([83, 62, 70]);
+    await runPlanting({ repo, now: NOW, chain: fakeChain({ sendPlanting: async () => { throw new Error("timeout"); } }) });
+    const later = new Date(NOW.getTime() + 10 * 60_000);
+    const chain = fakeChain({ signatureStatus: async () => { await new Promise((r) => setTimeout(r, 5)); return "confirmed"; } });
+    await Promise.all([runPlanting({ repo, now: later, chain }), runPlanting({ repo, now: later, chain, only: "first" })]);
+    expect(((await repo.getWallet("W"))!.ledgerCents.SKR ?? 0)).toBe(215);
+    expect(confirmed(repo).length).toBe(1);
+  });
+
+  it("kimi c: settleSentPlanting moves a row out of `sent` once; a second call (or a settled row) returns false", async () => {
+    const repo = new MemoryRepo();
+    const p = await repo.insertPlanting({ userPubkey: "U", walletPubkey: "W", signature: "x", usdcPulledCents: 60, networkFeeCents: 0, status: "sent", aiLine: null }, []);
+    expect(await repo.settleSentPlanting(p.id, "failed")).toBe(true);
+    expect(await repo.settleSentPlanting(p.id, "confirmed")).toBe(false);
+    expect(repo.plantings.get(p.id)!.status).toBe("failed");
+    expect(await repo.settleSentPlanting("nope", "failed")).toBe(false);
+  });
+
+  it("kimi e: a rescue pass fails a never-landed send and releases its round-ups, but does not pull that user again in the same pass", async () => {
+    const repo = await seeded([83, 62, 70]);
+    await runPlanting({ repo, now: NOW, chain: fakeChain({ sendPlanting: async () => { throw new Error("timeout"); } }) });
+    const later = new Date(NOW.getTime() + 31 * 60_000);
+    const { chain, calls } = counting({ signatureStatus: async () => "pending" });
+    const r = await runPlanting({ repo, now: later, chain, only: "rescue", rescue: { wallets: ["W"], since: NOW } });
+    expect([...repo.plantings.values()].filter((p) => !p.signature?.startsWith("past-"))[0].status).toBe("failed");
+    expect((await repo.unplantedSwaps("W")).length).toBe(3);
+    expect(calls.builds.length).toBe(0);
+    expect(r.planted).toEqual([]);
   });
 
   it("first-only mode leaves a first-time wallet with no round-ups to the daily run: no chain read at all", async () => {

@@ -302,6 +302,13 @@ export class MemoryRepo implements Repo {
     return Object.fromEntries(this.carry.filter((c) => c.plantingId === plantingId).map((c) => [c.kind, c.carryInRaw])) as Partial<Record<"WSOL" | "USDC", bigint>>;
   }
 
+  async settleSentPlanting(plantingId: string, status: "confirmed" | "failed") {
+    const p = this.plantings.get(plantingId);
+    if (!p || p.status !== "sent") return false;
+    p.status = status;
+    return true;
+  }
+
   async setPlantingStatus(plantingId: string, status: T.PlantingStatus, signature?: string) {
     const p = this.plantings.get(plantingId);
     if (!p) return;

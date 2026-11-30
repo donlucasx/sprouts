@@ -323,6 +323,12 @@ export class SupabaseRepo implements Repo {
     return Object.fromEntries(rows) as Partial<Record<"WSOL" | "USDC", bigint>>;
   }
 
+  async settleSentPlanting(plantingId: string, status: "confirmed" | "failed") {
+    const { data, error } = await this.db.from("plantings").update({ status }).eq("id", plantingId).eq("status", "sent").select("id");
+    if (error) throw new Error(error.message);
+    return (data ?? []).length === 1;
+  }
+
   async setPlantingStatus(plantingId: string, status: T.PlantingStatus, signature?: string) {
     const { error } = await this.db.from("plantings").update({ status, ...(signature ? { signature } : {}) }).eq("id", plantingId);
     if (error) throw new Error(error.message);
