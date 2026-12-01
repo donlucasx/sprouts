@@ -389,7 +389,6 @@ export default function Rules() {
           {[
             r.managed && saved.managed && !coinsChanged ? t('rules.split.today') : r.managed ? t('rules.split.after') : null,
             r.managed ? t('manager.rows.on') : t('manager.rows.off'),
-            t('manager.storeFloor'),
           ]
             .filter(Boolean)
             .join(' ')}

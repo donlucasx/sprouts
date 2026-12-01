@@ -192,7 +192,7 @@ export const en = {
   'home.coin.earned': '{amount} earned',
   'home.where.locked': 'Locked to your Seed Vault',
   'home.where.wallet': 'In your wallet',
-  'home.where.store': 'grows from ORE mining, ~{pct}%/yr',
+  'home.where.store': 'grows with ORE staking, ~{pct}%/yr',
   'home.where.nothing': 'Nothing planted here yet',
   'home.withdraw': 'Withdraw',
   'home.addMoney': 'Add money',

@@ -73,7 +73,7 @@ describe('the area in Spanish, through the same functions', () => {
     writeLangChoice('es')
     const hsol = { asset: 'hSOL', heldRaw: '12300000', putInCents: 203, valueUsd: 2.07, earnedUsd: 0.04, earnedUnderlyingRaw: '1' } as const
     const rows = withdrawRows({ pot, basket: null, holdings: [hsol] })
-    expect(rows[0]).toMatchObject({ label: 'Retirar SKR', note: 'bloqueado en tu Seed Vault, tarda 48 horas en salir' })
+    expect(rows[0]).toMatchObject({ label: 'Retirar SKR', note: 'en staking en tu Seed Vault, tarda 48 horas en salir' })
     expect(rows[1].note).toBe('en tu billetera. Intercámbialo o envíalo desde la app de tu billetera.')
     const basket = { id: 'b', asset: 'SKR', amountRaw: '1000000', unstakeTs: '2026-10-02T12:00:00Z', readyAt: '2026-10-04T12:00:00Z', delivered: false, deliveredSignature: null } as const
     const [later] = withdrawRows({ pot: { ...pot, skrStakedRaw: '0' }, basket, holdings: [] }, new Date('2026-10-03T00:00:00Z'))
