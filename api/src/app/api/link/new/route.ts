@@ -1,7 +1,9 @@
+import { langOf } from "@/lib/i18n";
+import { apiError } from "@/lib/api-error";
 import { NextResponse } from "next/server";
 import { randomBytes } from "node:crypto";
 import { getRepo } from "@/db/repo";
-import { requireSession } from "@/lib/auth-guard";
+import { rateLimited, requireSession } from "@/lib/auth-guard";
 
 export const runtime = "nodejs";
 
@@ -17,6 +19,8 @@ function newCode(): string {
 export async function POST(request: Request) {
   const session = await requireSession(request);
   if (session instanceof NextResponse) return session;
+  // 12-02 (audit 1.10, Kimi 19): codes and link_started events per user, like the sibling link routes (a code lasts 15 minutes).
+  if (rateLimited(`link-new:${session.pubkey}`, 5, 60_000)) return apiError("rate_limited", { error: "Too many requests. Try again in a minute." }, { status: 429 }, langOf(request));
   const code = newCode();
   const nonce = randomBytes(8).readBigUInt64LE();
   const expiresAt = new Date(Date.now() + FIFTEEN_MINUTES);

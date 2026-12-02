@@ -191,6 +191,17 @@ describe("POST /api/topup/build (the SOL top-up's unsigned transaction)", () => 
   });
 
   // Task 7: any coin. An old app sends no inputMint (above, unchanged); the wSOL mint is the same SOL path.
+  it("12-02 (audit 1.6): build is rate limited per user: the 7th in a minute is 429 jupiter_busy with the busy line, before any quote", async () => {
+    const codes: number[] = [];
+    for (let i = 0; i < 6; i++) codes.push((await call(build, { cents: 500, inputMint: "So11111111111111111111111111111111111111112" })).status);
+    expect(codes.every((c) => c === 200)).toBe(true);
+    fetchMock.mockClear();
+    const res = await call(build, { cents: 500, inputMint: "So11111111111111111111111111111111111111112" });
+    expect(res.status).toBe(429);
+    expect(await res.json()).toMatchObject({ code: "jupiter_busy" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("takes the wSOL mint as the SOL top-up, unchanged", async () => {
     const res = await call(build, { cents: 500, inputMint: "So11111111111111111111111111111111111111112" });
     expect(res.status).toBe(200);

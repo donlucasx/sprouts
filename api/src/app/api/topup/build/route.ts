@@ -3,7 +3,10 @@ import { apiError } from "@/lib/api-error";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { address, isAddress } from "@solana/kit";
-import { requireSession } from "@/lib/auth-guard";
+import { rateLimited, requireSession } from "@/lib/auth-guard";
+
+/** 12-02 (audit 1.6): top-up builds per user per minute (a person tries a few amounts and sources; never dozens). */
+const TOPUP_BUILD_LIMIT = 6;
 import { buildTopUp, topUpCapsFor, TopUpRefused, TOPUP_COPY, TOPUP_DEFAULT_CENTS, TOPUP_MAX_CENTS, TOPUP_MIN_CENTS } from "@/lib/topup";
 import { withAppErrorLog } from "@/lib/failure-log";
 import { getRepo } from "@/db/repo";
@@ -31,6 +34,9 @@ async function postHandler(request: Request) {
   const lang = langOf(request);
   const session = await requireSession(request);
   if (session instanceof NextResponse) return session;
+  // 12-02 (app-wide audit 1.6): every build asks Jupiter for a fresh quote and swap, and user calls go ahead of the daily run's in the
+  // shared Jupiter lane: an unbounded loop here could make the run skip wallets as "jupiter busy". Like stake/build, per user.
+  if (rateLimited(`topup-build:${session.pubkey}`, TOPUP_BUILD_LIMIT, 60_000)) return apiError("jupiter_busy", { error: TOPUP_COPY.busy }, { status: 429 }, lang);
   const parsed = Body.safeParse(await request.json().catch(() => ({})));
   if (!parsed.success) return apiError("topup_bad_amount", { error: "Pick an amount from $2 to $25." }, { status: 400 }, lang);
   const { inputMint } = parsed.data;

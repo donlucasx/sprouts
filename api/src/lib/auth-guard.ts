@@ -4,12 +4,18 @@ import { forgetOwnerReads } from "./memo";
 import { NextResponse } from "next/server";
 import { readSession, type Session } from "./session";
 
+/** 12-02 (audit 1.10): signed-in calls per user per minute, any route (per instance, like every bucket here). */
+export const SESSION_LIMIT_PER_MIN = 120;
+
 /** The signed-in Seeker behind a request (and the hash of its token, for sign-out), or the 401 to return. */
 export async function requireSession(request: Request): Promise<Session | NextResponse> {
   const header = request.headers.get("authorization") ?? "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : "";
   const session = token ? await readSession(token) : null;
   if (!session) return apiError("sign_in_first", { error: "Sign in first." }, { status: 401 }, langOf(request));
+  // 12-02 (app-wide audit 1.10): one ceiling on every signed-in call, per user, so a loop on a build or read route cannot spend the
+  // shared Helius/Jupiter budget the daily run needs. Generous (2 a second on average): the app's own reads stay far under it.
+  if (rateLimited(`session:${session.pubkey}`, SESSION_LIMIT_PER_MIN, 60_000)) return apiError("rate_limited", { error: "Too many requests. Try again in a minute." }, { status: 429 }, langOf(request));
   // 11-25: any write this user makes (a save, a watering, Terms, a confirm) clears their cached Home answers and chain reads here.
   if (request.method !== "GET") forgetOwnerReads(session.pubkey);
   return session;
@@ -30,7 +36,7 @@ export function clientIp(request: Request): string {
   return hops.at(-1) ?? "unknown";
 }
 
-const buckets = new Map<string, { tokens: number; at: number }>();
+import { buckets } from "./rate-buckets";
 
 /** True when `key`'s bucket has no whole token left (a peek: it spends nothing). Same refill as rateLimited. */
 export function rateExhausted(key: string, limit = 10, windowMs = 60_000): boolean {
