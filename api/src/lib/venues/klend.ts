@@ -83,12 +83,14 @@ export function klendRedeemIx(a: { owner: TransactionSigner; asset: LendAsset; s
 const ata = async (owner: Address, mint: Address) => (await findAssociatedTokenPda({ owner, mint, tokenProgram: TOKEN_PROGRAM_ADDRESS }))[0];
 export const pullerSourceOf = (puller: Address, asset: LendAsset) => ata(puller, asset === "USDC_LEND" ? USDC_MINT : WSOL_MINT);
 
-/** Contracts 3.2 step 5a: the user's kToken account (puller pays the rent), refresh, deposit from the puller's USDC or WSOL account. */
+/**
+ * Contracts 3.2 step 5a: refresh, deposit from the puller's USDC or WSOL account into the user's kToken account. 12-02 (rent C, owner
+ * ruling): that account is never created here (the puller paid its rent); it must exist (the user's own setup, user-setup.ts).
+ */
 export async function buildKlendDepositIxs(a: { puller: TransactionSigner; user: Address; asset: LendAsset; amountRaw: bigint }): Promise<Instruction[]> {
   const k = KLEND[a.asset];
   const destination = await ata(a.user, k.collateralMint);
   return [
-    getCreateAssociatedTokenIdempotentInstruction({ payer: a.puller, ata: destination, owner: a.user, mint: k.collateralMint }),
     klendRefreshIx(a.asset),
     klendDepositIx({ owner: a.puller, asset: a.asset, source: await pullerSourceOf(a.puller.address, a.asset), destination, amountRaw: a.amountRaw }),
   ];

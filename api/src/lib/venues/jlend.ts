@@ -61,6 +61,8 @@ export const pullerSourceOf = (puller: Address, asset: LendAsset) => ata(puller,
  * Contracts 3.2 step 5b. Jupiter Lend refuses a recipient the signer does not own (ConstraintTokenOwner, research 26), so the shares
  * land in the puller's jl account, N - 1 move to the user's canonical jl account, a `leftover` of 1 (when the venue minted N) is
  * burned, and CloseAccount asserts zero residue on chain. Foreign dust already there is burned first (Claude audit F9).
+ * 12-02 (rent C, owner ruling): the puller's jl account is still created and closed here (rent-neutral, the deposit hop); the user's
+ * canonical jl account is never created (the puller paid its rent): it must exist (the user's own setup, user-setup.ts).
  */
 export async function buildJlendDepositIxs(a: { puller: TransactionSigner; user: Address; asset: LendAsset; depositRaw: bigint; rn: bigint; pullerJlBalance: bigint; leftover: 0n | 1n }): Promise<{ ixs: Instruction[]; shares: bigint; minOutRaw: bigint; pullerJl: Address }> {
   const j = JLEND[a.asset];
@@ -70,7 +72,6 @@ export async function buildJlendDepositIxs(a: { puller: TransactionSigner; user:
   if (shares < 2n) throw new Error(`Jupiter Lend deposit of ${a.depositRaw} buys ${shares} shares`);
   const ixs: Instruction[] = [
     getCreateAssociatedTokenIdempotentInstruction({ payer: a.puller, ata: pullerJl, owner: a.puller.address, mint: j.fTokenMint }),
-    getCreateAssociatedTokenIdempotentInstruction({ payer: a.puller, ata: userJl, owner: a.user, mint: j.fTokenMint }),
     ...(a.pullerJlBalance > 0n ? [getBurnInstruction({ account: pullerJl, mint: j.fTokenMint, authority: a.puller, amount: a.pullerJlBalance }) as Instruction] : []),
     jlendMintIx({ puller: a.puller, asset: a.asset, source: await pullerSourceOf(a.puller.address, a.asset), pullerJl, shares, maxAssets: a.depositRaw }),
     getTransferInstruction({ source: pullerJl, destination: userJl, authority: a.puller, amount: shares - 1n }) as Instruction,

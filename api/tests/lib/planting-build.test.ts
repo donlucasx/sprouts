@@ -356,7 +356,7 @@ describe("T9 carry-ins at the composition", () => {
     await expect(buildPlantingTx({ ...base, asset: "USDC_LEND", venue: "kamino_klend", leashed: true, carryIn: {} })).rejects.toThrow(/deposit of 2990000, not the leg's 1990000/);
   });
 
-  it("the user's receipt ATA is created in the same tx BEFORE the pull (the program's pre then reads it like readReceipt's 0)", async () => {
+  it("12-02 (rent C, owner ruling): no planting creates the user's coin or receipt account; the puller's own creates stay (SOL lending's WSOL)", async () => {
     const cases = [
       { asset: "USDC_LEND", venue: "kamino_klend", mint: KLEND.USDC_LEND.collateralMint },
       { asset: "USDC_LEND", venue: "jupiter_lend", mint: JLEND.USDC_LEND.fTokenMint },
@@ -369,10 +369,12 @@ describe("T9 carry-ins at the composition", () => {
       const b = await buildPlantingTx({ ...base, asset: c.asset, venue: c.venue, leashed: true });
       const ixs = signedIxs[i];
       const receipt = await ata(USER, c.mint);
-      const create = ixs.findIndex((ix) => ix.programAddress === A_TOKEN && ix.accounts?.[1]?.address === receipt);
-      const pull = ixs.findIndex((ix) => ix.programAddress === LEASH && ix.data?.[0] === 0);
-      expect(create, `${c.asset}/${c.venue}`).toBeGreaterThanOrEqual(0);
-      expect(create, `${c.asset}/${c.venue}`).toBeLessThan(pull);
+      const creates = ixs.filter((ix) => ix.programAddress === A_TOKEN);
+      expect(creates.some((ix) => ix.accounts?.[1]?.address === receipt), `${c.asset}/${c.venue}`).toBe(false);
+      expect(creates.some((ix) => ix.accounts?.[2]?.address === USER), `${c.asset}/${c.venue}`).toBe(false);
+      expect(creates.every((ix) => ix.accounts?.[0]?.address === puller.address), `${c.asset}/${c.venue}`).toBe(true);   // the puller's own, or the fee wallet's USDC
+      const pullerWsol = await ata(puller.address, WSOL_MINT);
+      if (c.asset === "SOL_LEND") expect(creates.some((ix) => ix.accounts?.[1]?.address === pullerWsol), `${c.asset}/${c.venue}`).toBe(true);
       expect(b.preRaw).toBe(0n);
       expect(b.leashMinOutRaw! > 0n).toBe(true);
     }
@@ -566,12 +568,14 @@ describe("Task 11 carry-ins at the builder: the second price read, the whole-tra
 
   it("allowlist: an ATA create for a third party, or for this user's account of another mint, is refused", async () => {
     await swapWith([getCreateAssociatedTokenIdempotentInstruction({ payer: puller, ata: await ata(base.delegator, SKR_MINT), owner: base.delegator, mint: SKR_MINT }) as Instruction]);
-    await expect(buildPlantingTx({ ...base, asset: "hSOL", venue: null, leashed: false })).rejects.toThrow(/account creation for .* neither the puller nor this user/);
+    await expect(buildPlantingTx({ ...base, asset: "hSOL", venue: null, leashed: false })).rejects.toThrow(/account creation for .* who is not the puller/);
     await swapWith([getCreateAssociatedTokenIdempotentInstruction({ payer: puller, ata: await ata(USER, SKR_MINT), owner: USER, mint: SKR_MINT }) as Instruction]);
-    await expect(buildPlantingTx({ ...base, asset: "hSOL", venue: null, leashed: false })).rejects.toThrow(/this user's SKR.*not this leg's coin or receipt/);
-    // Positive control: the puller's own account of any mint (a route's intermediate) and this user's hSOL account pass.
-    await swapWith([getCreateAssociatedTokenIdempotentInstruction({ payer: puller, ata: await ata(puller.address, SKR_MINT), owner: puller.address, mint: SKR_MINT }) as Instruction,
-      getCreateAssociatedTokenIdempotentInstruction({ payer: puller, ata: await ata(USER, "he1iusmfkpAdwvxLNGV8Y1iSbj4rUy6yMhEA3fotn9A"), owner: USER, mint: address("he1iusmfkpAdwvxLNGV8Y1iSbj4rUy6yMhEA3fotn9A") }) as Instruction]);
+    await expect(buildPlantingTx({ ...base, asset: "hSOL", venue: null, leashed: false })).rejects.toThrow(/this user's SKR.*paid by the puller \(rent C/);
+    // 12-02 (rent C, owner ruling; Kimi scope item 3): this user's account of THIS leg's own coin, puller-paid, is refused too (it passed before)
+    await swapWith([getCreateAssociatedTokenIdempotentInstruction({ payer: puller, ata: await ata(USER, "he1iusmfkpAdwvxLNGV8Y1iSbj4rUy6yMhEA3fotn9A"), owner: USER, mint: address("he1iusmfkpAdwvxLNGV8Y1iSbj4rUy6yMhEA3fotn9A") }) as Instruction]);
+    await expect(buildPlantingTx({ ...base, asset: "hSOL", venue: null, leashed: false })).rejects.toThrow(/this user's he1ius.*paid by the puller \(rent C/);
+    // Positive control: the puller's own account of any mint (a route's intermediate) passes.
+    await swapWith([getCreateAssociatedTokenIdempotentInstruction({ payer: puller, ata: await ata(puller.address, SKR_MINT), owner: puller.address, mint: SKR_MINT }) as Instruction]);
     await expect(buildPlantingTx({ ...base, asset: "hSOL", venue: null, leashed: false })).resolves.toBeTruthy();
   });
 
@@ -581,7 +585,7 @@ describe("Task 11 carry-ins at the builder: the second price read, the whole-tra
     const stake = { programAddress: address("SKRskrmtL83pcL4YqLWt6iPefDqwXQWHSw9S9vz94BZ"), accounts: [], data: new Uint8Array([1]) };
     const pull = { programAddress: address("De1egAFMkMWZSN5rYXRj9CAdheBamobVNubTsi9avR44"), accounts: [], data: new Uint8Array([5]) };
     const swap = { programAddress: address("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"), accounts: [], data: new Uint8Array([229]) };
-    const a = { puller: puller.address, user: USER, asset: "SKR" as const, venue: null, leashed: false, pullerWsol: await ata(puller.address, WSOL_MINT), pullerJl: null, userMints: [], posted: false, fee: null };
+    const a = { puller: puller.address, user: USER, asset: "SKR" as const, venue: null, leashed: false, pullerWsol: await ata(puller.address, WSOL_MINT), pullerJl: null, posted: false, fee: null };
     expect(() => checkPlantingInstructions([pull, swap, stake], a)).not.toThrow();
     expect(() => checkPlantingInstructions([pull, swap, stake, stake], a)).toThrow(/2 instructions of SKRskrmt.*expected 1/);
     expect(() => checkPlantingInstructions([swap, stake], a)).toThrow(/0 instructions of De1eg.*expected 1/);
@@ -987,7 +991,7 @@ describe("Task 15: the 0.5% USDC lending fee", () => {
       const feeAta = await ata(FEE_WALLET, USDC_MINT);
       const fee = { source: pullerUsdc, destination: feeAta, owner: FEE_WALLET, amountRaw: 10_000n };
       const a = { puller: puller.address, user: USER, asset: "USDC_LEND" as const, venue: "kamino_klend" as const, leashed: true, pullerWsol: await ata(puller.address, WSOL_MINT), pullerJl: null,
-        userMints: [KLEND.USDC_LEND.collateralMint], posted: false, fee };
+        posted: false, fee };
       const xfer = (o: { source?: string; destination?: string; amount?: bigint } = {}) => getTransferInstruction({ source: address(o.source ?? pullerUsdc), destination: address(o.destination ?? feeAta), authority: puller, amount: o.amount ?? 10_000n }) as Instruction;
       const tx = (...mid: Instruction[]) => [pull, ...mid, k1, k2, settle];
       return { pullerUsdc, feeAta, fee, a, xfer, tx };
@@ -1025,7 +1029,7 @@ describe("Task 15: the 0.5% USDC lending fee", () => {
       expect(() => checkPlantingInstructions(tx(), { ...a, fee: { ...fee, amountRaw: 0n } })).not.toThrow();
       expect(() => checkPlantingInstructions(tx(xfer({ amount: 0n })), { ...a, fee: { ...fee, amountRaw: 0n } })).toThrow(/Planting refused/);
       const swap: Instruction = { programAddress: address("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"), accounts: [], data: new Uint8Array([229]) };
-      const hsol = { ...a, asset: "hSOL" as const, venue: null, userMints: [address("he1iusmfkpAdwvxLNGV8Y1iSbj4rUy6yMhEA3fotn9A")], fee: null };
+      const hsol = { ...a, asset: "hSOL" as const, venue: null, fee: null };
       expect(() => checkPlantingInstructions([pull, swap, settle], hsol)).not.toThrow();
       expect(() => checkPlantingInstructions([pull, xfer(), swap, settle], hsol)).toThrow(/Planting refused: Token instruction 3/);
     });
@@ -1035,14 +1039,14 @@ describe("Task 15: the 0.5% USDC lending fee", () => {
       const create = (ataAddr: string, mint: string) => getCreateAssociatedTokenIdempotentInstruction({ payer: puller, ata: address(ataAddr), owner: FEE_WALLET, mint: address(mint) }) as Instruction;
       expect(() => checkPlantingInstructions([create(feeAta, USDC_MINT), ...tx(xfer())], a)).not.toThrow();
       // review: a 0 fee carries no create either; the fee wallet is then a third party, as on any other leg
-      expect(() => checkPlantingInstructions([create(feeAta, USDC_MINT), ...tx()], { ...a, fee: { ...a.fee, amountRaw: 0n } })).toThrow(/neither the puller nor this user/);
+      expect(() => checkPlantingInstructions([create(feeAta, USDC_MINT), ...tx()], { ...a, fee: { ...a.fee, amountRaw: 0n } })).toThrow(/who is not the puller/);
       const feeSkr = await ata(FEE_WALLET, SKR_MINT), userUsdc = await ata(USER, USDC_MINT);
       expect(() => checkPlantingInstructions([create(feeSkr, SKR_MINT), ...tx(xfer())], a)).toThrow(/Planting refused/);
       expect(() => checkPlantingInstructions([create(userUsdc, USDC_MINT), ...tx(xfer())], a)).toThrow(/Planting refused/);
       // fee null (any other leg): the fee wallet is a third party, as today
       const swap: Instruction = { programAddress: address("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"), accounts: [], data: new Uint8Array([229]) };
-      const hsol = { ...a, asset: "hSOL" as const, venue: null, userMints: [], fee: null };
-      expect(() => checkPlantingInstructions([create(feeAta, USDC_MINT), pull, swap, settle], hsol)).toThrow(/neither the puller nor this user/);
+      const hsol = { ...a, asset: "hSOL" as const, venue: null, fee: null };
+      expect(() => checkPlantingInstructions([create(feeAta, USDC_MINT), pull, swap, settle], hsol)).toThrow(/who is not the puller/);
     });
   });
 });
@@ -1229,7 +1233,7 @@ describe("Task 15b: the 0.5% SOL lending fee and the adaptive swap", () => {
       const feeAta = await ata(FEE_WALLET, USDC_MINT);
       const fee = { source: pullerUsdc, destination: feeAta, owner: FEE_WALLET, amountRaw: 10_000n };
       const a = { puller: puller.address, user: USER, asset: "SOL_LEND" as const, venue: "kamino_klend" as const, leashed: true, pullerWsol: await ata(puller.address, WSOL_MINT), pullerJl: null,
-        userMints: [KLEND.SOL_LEND.collateralMint], posted: false, fee };
+        posted: false, fee };
       const xfer = (o: { source?: string; destination?: string; amount?: bigint } = {}) => getTransferInstruction({ source: address(o.source ?? pullerUsdc), destination: address(o.destination ?? feeAta), authority: puller, amount: o.amount ?? 10_000n }) as Instruction;
       const tx = (...mid: Instruction[]) => [pull, ...mid, swap, k1, k2, settle];
       return { a, xfer, tx, fee };
@@ -1247,7 +1251,7 @@ describe("Task 15b: the 0.5% SOL lending fee and the adaptive swap", () => {
     });
     it("a fee transfer on hSOL (fee null) is refused", async () => {
       const { a, xfer } = await setup();
-      const hsol = { ...a, asset: "hSOL" as const, venue: null, userMints: [address("he1iusmfkpAdwvxLNGV8Y1iSbj4rUy6yMhEA3fotn9A")], fee: null };
+      const hsol = { ...a, asset: "hSOL" as const, venue: null, fee: null };
       expect(() => checkPlantingInstructions([pull, swap, settle], hsol)).not.toThrow();
       expect(() => checkPlantingInstructions([pull, xfer(), swap, settle], hsol)).toThrow(/Planting refused: Token instruction 3/);
     });

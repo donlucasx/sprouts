@@ -47,19 +47,22 @@ describe("buildJlendDepositIxs + checkJlendDepositInstructions (contracts 3.2 st
     expect(d.subarray(0, 8).toString("hex")).toBe("065e457a1eb392ab");
     expect(d.readBigUInt64LE(8)).toBe(1_881_241n);
     expect(d.readBigUInt64LE(16)).toBe(2_000_000n);
-    expect(ixs.map((ix) => ix.data?.[0])).toEqual([1, 1, 6, 3, 9]);   // ATA x2, mint (disc 0x06...), Transfer, CloseAccount
+    expect(ixs.map((ix) => ix.data?.[0])).toEqual([1, 6, 3, 9]);   // the puller's jl ATA, mint (disc 0x06...), Transfer, CloseAccount
+    // 12-02 (rent C, owner ruling): the one create is the puller's own jl account (closed in the same tx); never the user's, paid by the puller
+    const creates = ixs.filter((ix) => ix.programAddress === "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+    expect(creates.map((ix) => [ix.accounts?.[0]?.address, ix.accounts?.[2]?.address])).toEqual([[puller.address, puller.address]]);
     await expect(checkJlendDepositInstructions(ixs, { puller: puller.address, user: USER, asset: "USDC_LEND", depositRaw: 2_000_000n, rn: PRICE })).resolves.toBeUndefined();
   });
   it("leftover 1 (N minted): the one share left after the transfer is burned before the close", async () => {
     const { puller, ixs, minOutRaw } = await built({ leftover: 1n });
     expect(minOutRaw).toBe(1_881_240n);
-    expect(ixs.map((ix) => ix.data?.[0])).toEqual([1, 1, 6, 3, 8, 9]);
-    expect(Buffer.from(ixs[4].data!).readBigUInt64LE(1)).toBe(1n);
+    expect(ixs.map((ix) => ix.data?.[0])).toEqual([1, 6, 3, 8, 9]);
+    expect(Buffer.from(ixs[3].data!).readBigUInt64LE(1)).toBe(1n);
     await expect(checkJlendDepositInstructions(ixs, { puller: puller.address, user: USER, asset: "USDC_LEND", depositRaw: 2_000_000n, rn: PRICE })).resolves.toBeUndefined();
   });
   it("foreign dust already in the puller's jl account is burned before the mint (Claude audit F9)", async () => {
     const { puller, ixs } = await built({ pullerJlBalance: 7n });
-    expect(ixs.map((ix) => ix.data?.[0])).toEqual([1, 1, 8, 6, 3, 9]);
+    expect(ixs.map((ix) => ix.data?.[0])).toEqual([1, 8, 6, 3, 9]);
     await expect(checkJlendDepositInstructions(ixs, { puller: puller.address, user: USER, asset: "USDC_LEND", depositRaw: 2_000_000n, rn: PRICE })).resolves.toBeUndefined();
   });
   it("refuses a burn of more than one share after the transfer (it would eat the user's shares)", async () => {

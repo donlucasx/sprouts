@@ -19,22 +19,17 @@ import { pullerSigner } from "./puller";
 import { rpc } from "./rpc";
 import { config } from "./config";
 import { USDC_MINT, SKR_MINT, WSOL_MINT, LEASH_PROGRAM, SUBSCRIPTIONS_PROGRAM, SKR_STAKING_PROGRAM, KLEND_PROGRAM, JLEND_PROGRAM, PYTH_RECEIVER } from "./constants";
-import { COINS, isLendAsset, type Asset, type LendAsset, type LiveAsset } from "@/domain/coins";
+import { COINS, isLendAsset, type LendAsset, type LiveAsset } from "@/domain/coins";
 import type { AutoVenue } from "@/domain/venues";
 import type { CarryKind } from "@/db/types";
 
 
-/**
- * The account a wallet-held coin needs before the swap: the user's own token account for that mint, created if missing
- * (Jupiter assumes a custom destination exists). Idempotent, so an existing account is not an error; the puller pays the rent,
- * about 0.002 SOL, once per user per coin. An SKR leg needs nothing: it is staked from the puller's own account.
+/*
+ * 12-02 (rent C, owner ruling; Kimi rent-C scope item 2): `coinAccountInstructions` is gone. A planting used to create the user's own
+ * coin account with the puller paying the rent (~0.002 SOL, again every time a user closed it). Users always pay their own rent now:
+ * a link, re-link or top-up creates the account from their SOL (user-setup.ts), and the run plants only assets whose account exists
+ * (asset-accounts.ts). Jupiter assumes a custom destination exists; it does.
  */
-export async function coinAccountInstructions(a: { asset: Asset; payer: TransactionSigner; user: Address }): Promise<Instruction[]> {
-  const coin = COINS[a.asset];
-  if (coin.held !== "wallet") return [];
-  const [ata] = await findAssociatedTokenPda({ owner: a.user, mint: coin.mint, tokenProgram: TOKEN_PROGRAM_ADDRESS });
-  return [getCreateAssociatedTokenIdempotentInstruction({ payer: a.payer, ata, owner: a.user, mint: coin.mint })];
-}
 
 /**
  * R266, contracts 3.2: the Jupiter platform fee rides only on the four coin legs. A lending leg's quote carries no platformFeeBps and
@@ -331,7 +326,8 @@ async function composePlanting(a: PlantingInput, posted: { reclaim: Instruction[
     : a.asset === "SOL_LEND" ? solLendSwapFloor(a.venue as AutoVenue, floor, venueRate as { rn: bigint; rd: bigint })
     : a.asset === "SKR" ? ((floor + 1n) * (skrSharePrice as bigint) + 999_999_999n) / 1_000_000_000n : floor;   // ceil, written inline: a ceilDiv helper here broke next build's page-data step (minifier), 10-04
 
-  const atas: Instruction[] = [...(await coinAccountInstructions({ asset: a.asset, payer: puller, user: a.user }))];
+  // 12-02 (rent C): only the puller's own accounts (WSOL, the jl hop) and the fee wallet's USDC account are created here, puller-paid.
+  const atas: Instruction[] = [];
   if (a.asset === "SOL_LEND") atas.push(getCreateAssociatedTokenIdempotentInstruction({ payer: puller, ata: pullerWsol, owner: puller.address, mint: WSOL_MINT }));
   const lendFee = feeRaw === null ? null : await lendFeeInstructions({ puller, pullerUsdc, feeRaw });
   if (lendFee?.create) atas.push(lendFee.create);
@@ -493,7 +489,7 @@ async function composePlanting(a: PlantingInput, posted: { reclaim: Instruction[
   ];
   // T7 carry: the whole transaction against an allowlist (every program, every ATA create, every Token instruction), then each part's own checker.
   checkPlantingInstructions(ixs, { puller: puller.address, user: a.user, asset: a.asset, venue: a.venue, leashed: leg !== null, pullerWsol, pullerJl,
-    userMints: lend ? [LEG_RECEIPT_MINT(a.asset as LendAsset, a.venue as AutoVenue)] : coin.held === "wallet" ? [coin.mint] : [], posted: postIx !== null, fee: lendFee?.pin ?? null });
+    posted: postIx !== null, fee: lendFee?.pin ?? null });
   if (leg !== null) checkLeashInstructions(ixs, { user: a.user, leg, amountRaw: a.pullRaw, minOutRaw: leashMinOutRaw as bigint });
   // Carry-in (T6 review): the K-Lend deposit amount is BOUND to this leg's own amount (the pull, plus this user's own carry). The
   // puller's USDC / WSOL account is pooled across users, so a larger deposit would draw other users' float into this user's receipt.
@@ -525,7 +521,6 @@ async function composePlanting(a: PlantingInput, posted: { reclaim: Instruction[
   };
 }
 
-const LEG_RECEIPT_MINT = (asset: LendAsset, venue: AutoVenue): Address => (venue === "kamino_klend" ? KLEND[asset].collateralMint : JLEND[asset].fTokenMint);
 const COMPUTE_BUDGET = "ComputeBudget111111111111111111111111111111";
 const TOKEN_PROGRAMS = new Set<string>([TOKEN_PROGRAM_ADDRESS, "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"]);
 const SYNC_NATIVE = 17;
@@ -533,8 +528,9 @@ const SYNC_NATIVE = 17;
 /**
  * Task 7 carry, contracts 3.3: the whole transaction against an allowlist, on top of each part's own checker (Jupiter's response,
  * the venue's deposit, the leash pair). Every top-level program must be one this leg uses, each the expected number of times.
- * Every ATA instruction is a create paid by the puller, for the puller's own account or for THIS user's account of this leg's coin
- * or receipt mint. Every Token instruction is either on the puller's jl account (checkJlendDepositInstructions rules on each one)
+ * Every ATA instruction is a create paid by the puller, for the puller's own account. 12-02 (rent C, owner ruling; Kimi rent-C scope
+ * item 3): a create of ANY account owned by the user is refused (it used to pass for this leg's coin or receipt mint), so a builder
+ * that starts paying the user's rent again fails loudly here. Every Token instruction is either on the puller's jl account (checkJlendDepositInstructions rules on each one)
  * or Jupiter's SyncNative on the puller's WSOL account; a Transfer, Approve, SetAuthority, Burn or Close on any other account
  * (another user's, the puller's USDC float), and any CloseAccount of the pooled WSOL account (review I1), is refused.
  *
@@ -544,7 +540,7 @@ const SYNC_NATIVE = 17;
  * amount is 0. A second one is refused, and so is a missing one. The fee wallet (fee.owner) may get an account created only for
  * USDC at fee.destination, and only when a fee is due (amount > 0; review): a 0 fee carries neither the transfer nor the create.
  */
-export function checkPlantingInstructions(ixs: readonly Instruction[], a: { puller: Address; user: Address; asset: LiveAsset; venue: AutoVenue | null; leashed: boolean; pullerWsol: Address; pullerJl: Address | null; userMints: Address[]; posted: boolean; fee: LendFeePin | null }): void {
+export function checkPlantingInstructions(ixs: readonly Instruction[], a: { puller: Address; user: Address; asset: LiveAsset; venue: AutoVenue | null; leashed: boolean; pullerWsol: Address; pullerJl: Address | null; posted: boolean; fee: LendFeePin | null }): void {
   const refuse = (why: string): never => { throw new Error(`Planting refused: ${why}`); };
   // Each program this leg may call at the top level, and how many times (a range).
   const expected = new Map<string, [number, number]>([
@@ -571,9 +567,8 @@ export function checkPlantingInstructions(ixs: readonly Instruction[], a: { pull
         if (acc(3) !== USDC_MINT || acc(1) !== a.fee.destination) refuse(`an account creation for the fee wallet's ${acc(3)} at ${acc(1)}, not its USDC account`);
         continue;
       }
-      if (owner !== a.user) refuse(`an account creation for ${owner}, who is neither the puller nor this user`);
-      if (!a.userMints.includes(acc(3) as Address)) refuse(`an account creation for this user's ${acc(3)}, not this leg's coin or receipt`);
-      continue;
+      if (owner === a.user) refuse(`an account creation for this user's ${acc(3)} paid by the puller (rent C: the user pays their own accounts)`);
+      refuse(`an account creation for ${owner}, who is not the puller`);
     }
     if (TOKEN_PROGRAMS.has(prog)) {
       const target = acc(0);

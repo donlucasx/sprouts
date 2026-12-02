@@ -64,6 +64,8 @@ describe("checkKlendDepositInstructions (contracts 3.3), mutation-proven", () =>
     const k = ixs.filter((ix) => ix.programAddress === KLEND_PROGRAM);
     expect(k.length).toBe(2);
     expect(Buffer.from(k[1].data!).subarray(8).readBigUInt64LE(0)).toBe(2_000_000n);
+    // 12-02 (rent C, owner ruling): the user's kToken account is never created here (the puller paid its rent); it must exist
+    expect(ixs.map((ix) => ix.programAddress)).toEqual([KLEND_PROGRAM, KLEND_PROGRAM]);
     await expect(checkKlendDepositInstructions(ixs, { puller: puller.address, user: USER, asset: "USDC_LEND", amountRaw: 2_000_000n })).resolves.toBeUndefined();
   });
   it("binds the deposit amount to the leg's own (T6 carry: the puller's source account is pooled)", async () => {
