@@ -36,6 +36,9 @@ const programsOf = (tx: Awaited<ReturnType<typeof wire>>) => {
 const withdrawFlow = (asset: (typeof ASSETS)[number], venue: (typeof VENUES)[number], receiptRaw: bigint): SignFlow =>
   ({ kind: venue === "kamino_klend" ? "withdraw_klend" : "withdraw_jlend", user: USER, asset, receiptRaw: receiptRaw.toString() });
 
+// 12-02 (app-wide audit): the app now refuses a create whose startTs is not near its clock; the API always builds with now().
+const NOW_S = BigInt(Math.floor(Date.now() / 1000))
+
 describe("the app's sign.ts accepts what the API builds (contracts 6; AMEND s20 no ComputeBudget)", () => {
   for (const asset of ASSETS) for (const venue of VENUES) {
     it(`withdraw ${asset} from ${venue}: accepted; no ComputeBudget; a different position is refused`, async () => {
@@ -61,8 +64,8 @@ describe("the app's sign.ts accepts what the API builds (contracts 6; AMEND s20 
   it("relink (both shapes): accepted, no ComputeBudget; the puller as delegatee would be refused", async () => {
     const old = await delegationPda({ delegator: USER, delegatee: address("HJCJKRQLV2HVKfe3sFdTF5jjBY1xfWgnK8cLcjH7qnHd"), nonce: 1n });
     for (const ixs of [
-      await buildRelink({ user: USER, nonce: 7n, startTs: 1_791_200_000n, existingDelegationPda: old, existingInitId: 3n, createAta: false }),
-      await buildRelink({ user: USER, nonce: 8n, startTs: 1_791_200_000n, existingDelegationPda: null, createAta: true }),
+      await buildRelink({ user: USER, nonce: 7n, startTs: NOW_S, existingDelegationPda: old, existingInitId: 3n, createAta: false }),
+      await buildRelink({ user: USER, nonce: 8n, startTs: NOW_S, existingDelegationPda: null, createAta: true }),
     ]) {
       const tx = await wire(ixs);
       await expect(checkBeforeSigning(tx, { kind: "relink", user: USER })).resolves.toBeUndefined();
@@ -99,7 +102,7 @@ describe("the app's sign.ts accepts what the API builds (contracts 6; AMEND s20 
   // Task 17a (user rent): the setup is opt-in because TODAY's app (0.1.12, this vendored check) refuses any leading setup create on a link
   // or re-link. So an old app must never be sent one; the Task 17b app takes `setupMax` (17b refreshes this fixture and adds the pass case).
   it("Task 17a: today's app refuses a re-link that leads with a setup create (why the API adds it only when asked)", async () => {
-    const ixs = await buildRelink({ user: USER, nonce: 8n, startTs: 1_791_200_000n, existingDelegationPda: null, createAta: true });
+    const ixs = await buildRelink({ user: USER, nonce: 8n, startTs: NOW_S, existingDelegationPda: null, createAta: true });
     await expect(checkBeforeSigning(await wire(ixs), { kind: "relink", user: USER })).resolves.toBeUndefined();
     for (const mint of SETUP_MINTS) {
       await expect(checkBeforeSigning(await wire([...(await setupCreates(USER, [mint])), ...ixs]), { kind: "relink", user: USER })).rejects.toBeInstanceOf(SignRefused);
@@ -112,7 +115,7 @@ describe("the app's sign.ts accepts what the API builds (contracts 6; AMEND s20 
     const old = await delegationPda({ delegator: USER, delegatee: address("HJCJKRQLV2HVKfe3sFdTF5jjBY1xfWgnK8cLcjH7qnHd"), nonce: 1n });
     // the link page's worst case: [revoke, USDC create, init, delegation create], the setup block unshifted after the revoke so it leads
     const linkRest = [buildRevokeDelegationIx({ delegator: USER, delegationPda: old }), ...(await buildApproveOnceIxs({ delegator: USER, delegatee: leash, capRaw: 5_000_000n, nonce: 9n, createAta: true }))];
-    const relinkRest = await buildRelink({ user: USER, nonce: 8n, startTs: 1_791_200_000n, existingDelegationPda: old, existingInitId: 3n, createAta: false });
+    const relinkRest = await buildRelink({ user: USER, nonce: 8n, startTs: NOW_S, existingDelegationPda: old, existingInitId: 3n, createAta: false });
     for (let n = 1; n <= SETUP_MINTS.length; n++) {
       const creates = await setupCreates(USER, SETUP_MINTS.slice(0, n));
       for (const [kind, rest] of [["link", linkRest], ["relink", relinkRest]] as const) {

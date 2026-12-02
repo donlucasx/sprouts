@@ -8,7 +8,7 @@ import {
   type Address,
   type Transaction,
 } from '@solana/kit'
-// VENDORED (API Task 18): app/src/lib/sign.ts byte for byte from this repo's app (refreshed 2026-11-25, 0.1.13 Spanish pass P5, feat/0.1.13),
+// VENDORED (API Task 18): app/src/lib/sign.ts byte for byte from this repo's app (refreshed 2026-12-02, 0.1.13 Spanish pass P5, feat/0.1.13),
 // except these imports: app/src/lib/coins.ts's two lines inlined, and t() over the app's English lines for these keys, inlined (Vercel builds api/ without app/). Refresh with `cp` + this one edit.
 type LendAsset = 'USDC_LEND' | 'SOL_LEND'
 const isLend = (a: string): a is LendAsset => a === 'USDC_LEND' || a === 'SOL_LEND'
@@ -367,6 +367,11 @@ async function checkApproval(ixs: Ix[], user: string, d: Awaited<ReturnType<type
     // data: u8 discriminator, nonce u64, amountPerPeriod u64, periodLengthS u64, startTs i64, expiryTs i64, initId i64.
     if (ix.data.length !== 49 || ix.accounts.length !== 5) refuse('plan')
     if (u64At(ix.data, 9) !== LINK_DAILY_CAP_RAW || u64At(ix.data, 17) !== DAY_S || i64At(ix.data, 33) !== 0n) refuse('plan')
+    // 12-02 (app-wide audit, Kimi 21): startTs too. The API sets it to its clock at build; a start far in the future would leave a
+    // linked wallet that can never plant. Allowed: up to an hour old (a slow sign), at most 10 minutes ahead (clock skew).
+    const startTs = i64At(ix.data, 25)
+    const nowS = BigInt(Math.floor(Date.now() / 1000))
+    if (startTs < nowS - 3_600n || startTs > nowS + 600n) refuse('plan')
     const delegatee = ix.accounts[3]
     if (!delegatees.includes(delegatee)) refuse('plan')
     const delegation = await delegationPda(d.authority, user, delegatee, u64At(ix.data, 1))
@@ -839,9 +844,11 @@ async function checkInstructions(ixs: Ix[], flow: SignFlow, opts: CheckOptions):
       }
       return
     case 'link':
-      // Before go-live the puller; after it, new links name this wallet's leash PDA (spec 6.5). Nothing else.
+      // New links name this wallet's leash PDA (spec 6.5), nothing else. 12-02 (app-wide audit, his ruling "Leash only"): the raw
+      // puller is no longer accepted (the leash is live since 10-06 and the API never builds a puller link); a hacked API could
+      // otherwise get a $5/day allowance to the puller signed, outside the leash's "only into your own savings" rule.
       // At most one revoke: the link page only ever prepends one (T7 review ruling).
-      return checkApproval(ixs, user, d, [PULLER, await leashPda(user, user)], 1)
+      return checkApproval(ixs, user, d, [await leashPda(user, user)], 1)
     case 'relink':
       // Contracts 6: as link, but only to the leash PDA (delegator and user both this key), never the puller, at most one revoke.
       return checkApproval(ixs, user, d, [await leashPda(user, user)], 1)
