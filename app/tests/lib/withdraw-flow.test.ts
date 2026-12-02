@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { withdrawAtTap, oneAtATime, REPLANNED, AMOUNT_CHANGED, type WithdrawPlan } from '@/lib/withdraw-flow'
+import { withdrawAtTap, oneAtATime, REPLANNED, AMOUNT_CHANGED, SETUP_CHANGED, type WithdrawPlan } from '@/lib/withdraw-flow'
 
 const plan = (transaction: string, prunes = false, amountRaw = '1000000', shares = '1'): WithdrawPlan => ({ transaction, shares, amountRaw, prunes, brief: [] })
 
@@ -32,6 +32,16 @@ describe('withdrawAtTap (round 3, item 7: build at the tap)', () => {
       expect(confirm).not.toHaveBeenCalled()
     }
     expect(AMOUNT_CHANGED).toBe('The amount changed. Review it and tap Withdraw again.')
+  })
+  it('12-02 (rent C): a fresh plan that opens the SKR account where the shown one did not signs nothing; one that no longer needs it signs', async () => {
+    const sign = vi.fn(() => async (tx: string) => tx), confirm = vi.fn(async () => {})
+    const fresh = { ...plan('fresh'), setupAccounts: 1 }
+    expect(await withdrawAtTap({ request: { mode: 'earned', setupMax: 1 }, shown: { ...plan('stale'), setupAccounts: 0 }, build: async () => fresh, sign, confirm })).toEqual({ replanned: fresh, message: SETUP_CHANGED })
+    expect(await withdrawAtTap({ request: { mode: 'earned', setupMax: 1 }, shown: plan('stale'), build: async () => fresh, sign, confirm })).toEqual({ replanned: fresh, message: SETUP_CHANGED })
+    expect(sign).not.toHaveBeenCalled()
+    expect(SETUP_CHANGED).toBe('This withdrawal now also opens your SKR account. Check the cost and tap Withdraw again.')
+    expect(await withdrawAtTap({ request: { mode: 'earned', setupMax: 1 }, shown: { ...plan('stale'), setupAccounts: 1 }, build: async () => ({ ...plan('fresh'), setupAccounts: 0 }), sign, confirm })).toEqual({ done: true })
+    expect(await withdrawAtTap({ request: { mode: 'earned', setupMax: 1 }, shown: { ...plan('stale'), setupAccounts: 1 }, build: async () => fresh, sign, confirm })).toEqual({ done: true })
   })
   it('a wallet cancel stops before the confirm and reaches the caller (which says nothing moved)', async () => {
     const confirm = vi.fn(async () => {})

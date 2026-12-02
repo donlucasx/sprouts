@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import { AccountRole, address, getAddressEncoder, getProgramDerivedAddress, type Address, type Instruction, type Transaction } from '@solana/kit'
-import { leashPda, makeSigner, REFUSED, SETUP_MAX, SETUP_MINTS, SignRefused, type SignFlow, type SolUsdSource, type UsdPriceSource } from '@/lib/sign'
+import { leashPda, makeSigner, REFUSED, SETUP_MAX, SETUP_MINTS, SignRefused, WITHDRAW_SETUP_MAX, WITHDRAW_SETUP_MINTS, type SignFlow, type SolUsdSource, type UsdPriceSource } from '@/lib/sign'
 import { parseSwapInstructions } from '../../../api/src/lib/jupiter'
-import { linkIxs, USER, wire } from '../fixtures/api-built'
+import { linkIxs, unstakeIx, USER, wire } from '../fixtures/api-built'
 import fixture from '../fixtures/jupiter-topup-exactout.json'
 import tokenFixture from '../fixtures/jupiter-topup-exactout-token.json'
 
@@ -192,6 +192,50 @@ describe('link and relink with a leading setup block', () => {
   it('setupMax on another flow kind changes nothing (a setup create on revoke is refused)', async () => {
     const flow = { kind: 'revoke', user: USER, setupMax: 7 } as unknown as SignFlow
     await refused(wire([await setup(USER, MINTS.stORE)]), flow, 'program')
+  })
+})
+
+// 12-02 (rent C, owner ruling "User creates it when unstaking"): the SKR withdraw may lead with ONE create of this wallet's own SKR
+// account, paid by this wallet, at most what the screen showed (setupMax 0 or 1); nothing else new.
+describe('the SKR withdraw with its one SKR account create (12-02, rent C)', () => {
+  const withdraw = (setupMax?: number): SignFlow => ({ kind: 'withdraw', user: USER, shares: '5', ...(setupMax === undefined ? {} : { setupMax }) })
+  const unstake = () => unstakeIx(5n)
+
+  it('the list is SKR alone, frozen, max 1', () => {
+    expect([...WITHDRAW_SETUP_MINTS]).toEqual([NOT_SETUP.SKR])
+    expect(Object.isFrozen(WITHDRAW_SETUP_MINTS)).toBe(true)
+    expect(WITHDRAW_SETUP_MAX).toBe(1)
+  })
+
+  it('create + unstake passes with setupMax 1; the unstake alone passes with 1, 0 or none (fewer than shown is fine)', async () => {
+    await signs(wire([await setup(USER, NOT_SETUP.SKR), await unstake()]), withdraw(1))
+    await signs(wire([await unstake()]), withdraw(1))
+    await signs(wire([await unstake()]), withdraw(0))
+    await signs(wire([await unstake()]), withdraw())
+  })
+
+  it('the create with setupMax absent or 0 (0.1.12, or a screen that showed none): refused', async () => {
+    await refused(wire([await setup(USER, NOT_SETUP.SKR), await unstake()]), withdraw())
+    await refused(wire([await setup(USER, NOT_SETUP.SKR), await unstake()]), withdraw(0))
+  })
+
+  it('setupMax 2, 7, -1 or 1.5: refused even with no create', async () => {
+    for (const m of [2, 7, -1, 1.5]) await refused(wire([await unstake()]), withdraw(m))
+  })
+
+  it("refused: another payer or owner, a non-derived account, Token-2022, Create [0], an extra account, two creates, a create after the unstake", async () => {
+    const bad: Shape[] = [{ payer: ATTACKER }, { owner: ATTACKER }, { account: ATTACKER }, { tokenProgram: TOKEN_2022 }, { data: [0] }, { extra: ATTACKER }]
+    for (const s of bad) await refused(wire([await setup(USER, NOT_SETUP.SKR, s), await unstake()]), withdraw(1), null)
+    await refused(wire([await setup(USER, NOT_SETUP.SKR), await setup(USER, NOT_SETUP.SKR), await unstake()]), withdraw(1))
+    await refused(wire([await unstake(), await setup(USER, NOT_SETUP.SKR)]), withdraw(1), null)
+  })
+
+  it('a coin setup create (any of the 7) or a USDC create is not the withdraw one: refused', async () => {
+    for (const m of [...SEVEN, NOT_SETUP.USDC]) await refused(wire([await setup(USER, m), await unstake()]), withdraw(1), null)
+  })
+
+  it('the SKR create is still not a link, relink or top-up setup create', async () => {
+    await refused(wire([await setup(USER, NOT_SETUP.SKR), ...(await linkIxs())]), { kind: 'link', user: USER, setupMax: 7 }, null)
   })
 })
 

@@ -18,7 +18,9 @@ import { makeSigner, SignRefused } from '@/lib/sign'
 import { droppedNothingSent, isSessionDropped } from '@/lib/wallet-errors'
 import { arrivalParts, formatSkr } from '@/lib/format'
 import { withdrawRows } from '@/lib/withdraw-list'
-import { oneAtATime, withdrawAtTap, type WithdrawPlan, type WithdrawRequest } from '@/lib/withdraw-flow'
+import { oneAtATime, withdrawAtTap, WITHDRAW_SETUP_MAX, type WithdrawPlan, type WithdrawRequest } from '@/lib/withdraw-flow'
+import { setupAccountsOf, setupLine } from '@/lib/safety-copy'
+import { useSolUsd } from '@/lib/sol-usd'
 import { LendWithdraw } from '@/components/LendWithdraw'
 import { spacing, TARGET, type as ramp, useTheme } from '@/theme'
 import { t } from '@/i18n'
@@ -71,6 +73,11 @@ export default function Withdraw() {
     })
     return () => sub.remove()
   }, [picked, busy])
+  // 12-02 (rent C, owner ruling): the SKR account create the plan carries (0 or 1), its cost in the link/top-up setup line; the count
+  // shown is the sign check's bound. Before the early returns (a hook).
+  const setupCount = setupAccountsOf(plan?.setupAccounts, WITHDRAW_SETUP_MAX)
+  const solUsd = useSolUsd(setupCount > 0)
+  const setupNote = setupLine(setupCount, solUsd)
   if (!me)
     return (
       <Screen back title={t('home.withdraw')}>
@@ -89,7 +96,8 @@ export default function Withdraw() {
     setBusy(true)
     setError(null)
     try {
-      const request: WithdrawRequest = { mode, amountRaw: mode === 'amount' ? String(parseSkr(amount)) : undefined }
+      // 12-02 (rent C): setupMax 1 asks the API to open the user's own SKR account in this unstake when it is missing (their SOL)
+      const request: WithdrawRequest = { mode, amountRaw: mode === 'amount' ? String(parseSkr(amount)) : undefined, setupMax: WITHDRAW_SETUP_MAX }
       setPlan({ ...(await buildPlan(request)), request })
     } catch (e) {
       setError(e instanceof ApiError ? e.message : t('withdraw.prepareFailed'))
@@ -107,7 +115,8 @@ export default function Withdraw() {
         shown: plan,
         build: buildPlan,
         // Checked against the plan the tap rebuilt (its amount equals the one on screen): only those shares, from this position.
-        sign: (p) => makeSigner(signTransaction, { kind: 'withdraw', user: session.pubkey, shares: p.shares }),
+        // 12-02 (rent C): the SKR account create allowed is the one the screen showed (withdrawAtTap re-plans on more), never more.
+        sign: (p) => makeSigner(signTransaction, { kind: 'withdraw', user: session.pubkey, shares: p.shares, setupMax: setupCount }),
         confirm: (signedTransaction) => api('/api/withdraw/confirm', { method: 'POST', body: { signedTransaction } }),
       })
       if ('replanned' in out) {
@@ -301,6 +310,11 @@ export default function Withdraw() {
           {plan.brief.map((l, i) => (
             <ThemedText key={i}>{l}</ThemedText>
           ))}
+          {setupNote ? (
+            <ThemedText variant="caption" tone="secondary">
+              {setupNote}
+            </ThemedText>
+          ) : null}
           <Button title={t('home.withdraw')} kind={plan.prunes ? 'danger' : 'primary'} loading={busy} onPress={sign} />
           {busy ? <Waiting /> : null}
           <Button title={t('withdraw.changeAmount')} kind="quiet" disabled={busy} onPress={() => setPlan(null)} />

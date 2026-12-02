@@ -478,6 +478,7 @@ export const es: Partial<Record<Key, string>> = {
   "withdraw.tooMuch": "Eso es más de lo que tiene tu jardín.",
   "withdraw.replanned": "Tu jardín cambió desde que abriste esto. Revisa el monto y toca Retirar de nuevo.",
   "withdraw.amountChanged": "El monto cambió. Revísalo y toca Retirar de nuevo.",
+  "withdraw.setupChanged": "Este retiro ahora también abre tu cuenta de SKR. Revisa el costo y toca Retirar de nuevo.",   // 12-02 (rent C)
   "withdraw.row.basket.arrives": "en la canasta, llega el {when}",
   "withdraw.row.basket.today": "en la canasta, llega hoy",
   "withdraw.row.locked": "en staking en tu Seed Vault, tarda 48 horas en salir",

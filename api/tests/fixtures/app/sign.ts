@@ -8,7 +8,7 @@ import {
   type Address,
   type Transaction,
 } from '@solana/kit'
-// VENDORED (API Task 18): app/src/lib/sign.ts byte for byte from this repo's app (refreshed 2026-12-02, 0.1.13 Spanish pass P5, feat/0.1.13),
+// VENDORED (API Task 18): app/src/lib/sign.ts byte for byte from this repo's app (refreshed 2026-12-02, rent C withdraw SKR create, feat/0.1.13),
 // except these imports: app/src/lib/coins.ts's two lines inlined, and t() over the app's English lines for these keys, inlined (Vercel builds api/ without app/). Refresh with `cp` + this one edit.
 type LendAsset = 'USDC_LEND' | 'SOL_LEND'
 const isLend = (a: string): a is LendAsset => a === 'USDC_LEND' || a === 'SOL_LEND'
@@ -93,11 +93,12 @@ const ATA_CREATE_IDEMPOTENT = 1
 
 /**
  * What the screen promised, per flow. `user` is the signed-in Seed Vault key (the fee payer and the only signer the API builds).
- * withdraw: the unstake of the plan on screen (shares as the API's decimal string). cancel: "Put it back". link: approve once for this
+ * withdraw: the unstake of the plan on screen (shares as the API's decimal string); setupMax (12-02, rent C): the SKR account create
+ * the screen showed, 0 or 1. cancel: "Put it back". link: approve once for this
  * phone's wallet. revoke: Settings' revoke of this phone's wallet.
  */
 export type SignFlow =
-  | { kind: 'withdraw'; user: string; shares: string }
+  | { kind: 'withdraw'; user: string; shares: string; setupMax?: number }
   | { kind: 'cancel'; user: string }
   /** setupMax (Task 17b, user rent): the setup count the screen showed; absent = 0 = today (any setup create refuses). */
   | { kind: 'link'; user: string; setupMax?: number }
@@ -461,18 +462,26 @@ export const SETUP_MINTS: readonly string[] = Object.freeze([
 ])
 /** The most setup creates any screen may show (all 7; a top-up's screen shows at most 3). */
 export const SETUP_MAX = 7
+/**
+ * 12-02 (rent C, owner ruling "User creates it when unstaking"): the SKR withdraw may lead with ONE create of this wallet's own SKR
+ * account, paid by this wallet (api/src/lib/user-setup.ts WITHDRAW_SETUP_MINTS), so Sprouts' crank never pays that rent. SKR is not a
+ * setup mint: only the withdraw peels it, at most what its screen showed (`setupMax`, 0 or 1).
+ */
+export const WITHDRAW_SETUP_MINTS: readonly string[] = Object.freeze([SKR_MINT])
+export const WITHDRAW_SETUP_MAX = 1
 
 /**
  * The leading setup block: CreateIdempotent of this wallet's own classic ATA (derived here) for a SETUP_MINTS mint, paid by this wallet,
  * each mint once, at most `max` (what the screen showed, never above SETUP_MAX). Only a LEADING run is peeled: the loop stops at the first
  * instruction that is not an ATA-program instruction naming a setup mint, so a setup-mint create anywhere later stays in the rest, where
  * the flow's own check refuses it as today. Returns the rest, which that check then reads unchanged. Mirrors the API's takeSetupPrefix.
+ * `mints`: SETUP_MINTS, or WITHDRAW_SETUP_MINTS for the SKR withdraw (12-02, rent C).
  */
-async function takeSetup(ixs: Ix[], user: string, max: number): Promise<Ix[]> {
+async function takeSetup(ixs: Ix[], user: string, max: number, mints: readonly string[] = SETUP_MINTS): Promise<Ix[]> {
   if (!Number.isInteger(max) || max < 0 || max > SETUP_MAX) return refuse('plan')
   const seen = new Set<string>()
   let i = 0
-  while (i < ixs.length && ixs[i].program === ATA_PROGRAM && SETUP_MINTS.includes(ixs[i].accounts[3])) {
+  while (i < ixs.length && ixs[i].program === ATA_PROGRAM && mints.includes(ixs[i].accounts[3])) {
     const ix = ixs[i]
     const mint = ix.accounts[3]
     if (ix.data.length !== 1 || ix.data[0] !== ATA_CREATE_IDEMPOTENT || seen.has(mint)) refuse('plan')
@@ -816,6 +825,11 @@ async function checkInstructions(ixs: Ix[], flow: SignFlow, opts: CheckOptions):
   if (flow.kind === 'unwrap_wsol') return steps(ixs, [closeWsol(await ata(user, WSOL_MINT), user)])
   // Task 17b: the setup block is peeled off FIRST for these three kinds only; every check below then reads the rest unchanged.
   if (flow.kind === 'link' || flow.kind === 'relink' || flow.kind === 'topup') ixs = await takeSetup(ixs, user, flow.setupMax ?? 0)
+  // 12-02 (rent C): the SKR withdraw's one leading create of this wallet's own SKR account, never more than its screen showed (0 or 1).
+  if (flow.kind === 'withdraw') {
+    if ((flow.setupMax ?? 0) > WITHDRAW_SETUP_MAX) return refuse('plan')
+    ixs = await takeSetup(ixs, user, flow.setupMax ?? 0, WITHDRAW_SETUP_MINTS)
+  }
   if (flow.kind === 'topup')
     return flow.inputMint === undefined
       ? checkTopUp(ixs, user, amountOf(flow.usdcRaw), opts.solUsd ?? fetchSolUsd)

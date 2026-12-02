@@ -37,6 +37,7 @@ import { POST as build } from "@/app/api/withdraw/build/route";
 import { POST as confirmRoute } from "@/app/api/withdraw/confirm/route";
 import { SKR_MINT } from "@/lib/constants";
 import { WITHDRAW_SETUP_SOL_MARGIN } from "@/lib/user-setup";
+import { checkBeforeSigning, SignRefused } from "../fixtures/app/sign";
 
 const ATA_PROGRAM = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 const SYSTEM = "11111111111111111111111111111111";
@@ -83,7 +84,7 @@ beforeEach(async () => {
   Object.assign(chain, { ataExists: false, lamports: 100_000_000n, simErr: null, accountReads: 0, sims: 0 });
 });
 
-const built = async (body: object) => (await (await build(post("/api/withdraw/build", { mode: "earned", ...body }))).json()) as { transaction: string; setupAccounts?: number };
+const built = async (body: object) => (await (await build(post("/api/withdraw/build", { mode: "earned", ...body }))).json()) as { transaction: string; shares: string; setupAccounts?: number };
 
 describe("withdraw/build: the user's own SKR account create (12-02, rent C)", () => {
   it("no setupMax (0.1.12): today's bytes, the unstake alone, no setupAccounts in the answer, no chain read for it", async () => {
@@ -117,6 +118,20 @@ describe("withdraw/build: the user's own SKR account create (12-02, rent C)", ()
     expect(decode(failed.transaction).length).toBe(1);
     chain.simErr = null;
     for (const n of [0, 2, 7, 1.5]) expect(decode((await built({ setupMax: n })).transaction).length, String(n)).toBe(1);
+  });
+});
+
+describe("the app's sign check (fixtures/app/sign.ts = app/src/lib/sign.ts) on what the build answers (12-02, rent C)", () => {
+  it("the create + unstake passes with setupMax 1 (what the screen showed); refused with none; the plain unstake passes either way", async () => {
+    const b = await built({ setupMax: 1 });
+    expect(b.setupAccounts).toBe(1);
+    const tx = getTransactionDecoder().decode(getBase64Encoder().encode(b.transaction));
+    await expect(checkBeforeSigning(tx, { kind: "withdraw", user: U, shares: String(b.shares), setupMax: 1 })).resolves.toBeUndefined();
+    await expect(checkBeforeSigning(tx, { kind: "withdraw", user: U, shares: String(b.shares) })).rejects.toBeInstanceOf(SignRefused);
+    const plain = await built({});
+    const ptx = getTransactionDecoder().decode(getBase64Encoder().encode(plain.transaction));
+    await expect(checkBeforeSigning(ptx, { kind: "withdraw", user: U, shares: String(plain.shares) })).resolves.toBeUndefined();
+    await expect(checkBeforeSigning(ptx, { kind: "withdraw", user: U, shares: String(plain.shares), setupMax: 1 })).resolves.toBeUndefined();
   });
 });
 

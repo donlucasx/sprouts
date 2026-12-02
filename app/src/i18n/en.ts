@@ -499,6 +499,7 @@ export const en = {
   "withdraw.tooMuch": "That is more than your garden holds.",
   "withdraw.replanned": "Your garden changed since you opened this. Check the amount and tap Withdraw again.",
   "withdraw.amountChanged": "The amount changed. Review it and tap Withdraw again.",
+  "withdraw.setupChanged": "This withdrawal now also opens your SKR account. Check the cost and tap Withdraw again.",   // 12-02 (rent C)
   "withdraw.row.basket.arrives": "in the basket, arrives {when}",
   "withdraw.row.basket.today": "in the basket, arriving today",
   "withdraw.row.locked": "locked to your Seed Vault, 48 hours to leave",
