@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 
 vi.mock('@/lib/session', () => ({ loadSession: async () => null }))
-import { api, ApiError, API_UNANSWERED } from '@/lib/api'
+import { api, ApiError, API_UNANSWERED, API_TIMEOUT_MS } from '@/lib/api'
 
 const answer = (status: number, body: string) => vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status })))
 async function failure(p: Promise<unknown>): Promise<ApiError> {
@@ -72,5 +72,34 @@ describe('api(): an error body that is not JSON', () => {
   it('a valid JSON success is returned', async () => {
     answer(200, '{"ok":1}')
     expect(await api('/x', { auth: false })).toEqual({ ok: 1 })
+  })
+})
+
+// 12-02 (app-wide audit): RN fetch has no timeout; a hung request used to leave a confirm spinner up for good.
+describe('api(): a request that never answers', () => {
+  const hang = () => vi.stubGlobal('fetch', vi.fn((_u: string, init: { signal?: AbortSignal }) => new Promise((_r, reject) => {
+    init.signal?.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })))
+  })))
+  it('gives up after API_TIMEOUT_MS with the unknown-outcome sentence (never "Nothing moved")', async () => {
+    vi.useFakeTimers()
+    try {
+      hang()
+      const p = failure(api('/api/withdraw/confirm', { method: 'POST', auth: false }))
+      await vi.advanceTimersByTimeAsync(API_TIMEOUT_MS + 1)
+      const e = await p
+      expect(e).toBeInstanceOf(ApiError)
+      expect(e.status).toBe(0)
+      expect(e.message).toBe(API_UNANSWERED)
+      expect(API_TIMEOUT_MS).toBe(75_000)   // above every user route's 60 s maxDuration
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it("a caller's own signal is used as is (no timeout of ours), and its abort is rethrown unchanged", async () => {
+    hang()
+    const c = new AbortController()
+    const p = api('/x', { auth: false, signal: c.signal }).catch((e) => e)
+    c.abort()
+    expect(((await p) as Error).name).toBe('AbortError')
   })
 })

@@ -1,4 +1,5 @@
 'use no memo' // 11-27: this file's lines are read in the current language at render; the React Compiler would cache them (i18n/useLang)
+import { CODE_LIFE_MS } from '@/components/RelinkCard'
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { View } from 'react-native'
@@ -67,6 +68,7 @@ export default function Connect() {
   const { signTransaction } = useMobileWallet()
   const invalidate = useInvalidateMe()
   const [code, setCode] = useState<string | null>(null)
+  const codeAt = useRef(0)   // 12-02: when the code was made, so the poll and the code stop when it expires (as RelinkCard)
   const [approving, setApproving] = useState(false)
   // 0.1.13 step 3: Approve (and Try again) show the approval step; only its "Continue to wallet" opens the wallet
   const [confirming, setConfirming] = useState(false)
@@ -113,7 +115,11 @@ export default function Connect() {
   // While a code is on screen, look for the wallet the web page links (the Saga, 2026-09-29: the app never noticed).
   useEffect(() => {
     if (!code || linked) return
-    const t = setInterval(() => void refetch(), 4_000)
+    // 12-02 (app-wide audit): stop at the code's 15 minutes; before, a phone left here polled every 4 s for good
+    const t = setInterval(() => {
+      if (Date.now() - codeAt.current > CODE_LIFE_MS) setCode(null)
+      else void refetch()
+    }, 4_000)
     return () => clearInterval(t)
   }, [code, linked, refetch])
   // 10-28 (his note): a wallet linked from the web page sends the app back to the garden too, with the same notice
@@ -181,7 +187,9 @@ export default function Connect() {
     setError(null)
     try {
       setBefore((me?.wallets ?? []).filter((w) => w.status !== 'revoked').map((w) => w.pubkey))
-      setCode((await api<{ code: string }>('/api/link/new', { method: 'POST', body: {} })).code)
+      const made = (await api<{ code: string }>('/api/link/new', { method: 'POST', body: {} })).code
+      codeAt.current = Date.now()
+      setCode(made)
     } catch (e) {
       setErrorFrom('code')
       setError(e instanceof ApiError ? e.message : t('link.code.failed'))

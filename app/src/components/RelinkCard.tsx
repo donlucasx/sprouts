@@ -20,7 +20,7 @@ import { FONT, spacing, TARGET, useTheme } from '@/theme'
 import { t } from '@/i18n'
 import { useLang } from '@/i18n/useLang'
 
-const CODE_LIFE_MS = 15 * 60_000 // api/link/new: a code lasts 15 minutes and binds to one wallet
+export const CODE_LIFE_MS = 15 * 60_000 // api/link/new: a code lasts 15 minutes and binds to one wallet
 
 /**
  * R287: the re-link card on Home, shown only while /api/me says relink.needed (the API turns that on at go-live, spec 6.5). Each path's

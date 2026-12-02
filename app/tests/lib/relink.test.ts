@@ -3,7 +3,7 @@ import { AccountRole, address, getAddressEncoder, getProgramDerivedAddress, type
 import { disclosureItems, relinkCode, relinkView, relinkThisPhone, relinkWebLines, RelinkSent, RELINK, WEB_LINK_TRUST } from '@/lib/relink'
 import { confirmWithRetries, LINK_NOT_ON_CHAIN, LINK_NOT_ON_CHAIN_YET, RELINK_NOT_ON_CHAIN_YET } from '@/lib/confirm-retry'
 import { leashPda, makeSigner, SignRefused } from '@/lib/sign'
-import { linkIxs, OTHER, USER, wire } from '../fixtures/api-built'
+import { linkIxs, OTHER, PULLER, USER, wire } from '../fixtures/api-built'
 import type { MeResponse } from '@/lib/api'
 
 /** ApiError's shape (api.ts itself pulls the native session store into node). */
@@ -139,7 +139,7 @@ describe('relinkThisPhone', () => {
     expect(confirm).toHaveBeenCalledWith({ signedTransaction: tx })
   })
   it('an API that answers a link to the old puller is refused; nothing is confirmed', async () => {
-    const tx = wire(await linkIxs({ revokeOld: true }))
+    const tx = wire(await linkIxs({ revokeOld: true, delegatee: PULLER }))
     const sign = vi.fn(async (t: Transaction) => t)
     const confirm = vi.fn()
     await expect(relinkThisPhone({ user: USER, build: async () => ({ transaction: tx }), sign: (flow) => makeSigner(sign, flow), confirm })).rejects.toThrow(SignRefused)
@@ -172,7 +172,7 @@ describe('relinkThisPhone', () => {
   })
   it('a refused signature never calls onSigned (the Seeker line stays until the error)', async () => {
     const onSigned = vi.fn()
-    const tx = wire(await linkIxs({ revokeOld: true }))
+    const tx = wire(await linkIxs({ revokeOld: true, delegatee: PULLER }))
     await expect(relinkThisPhone({ user: USER, build: async () => ({ transaction: tx }), sign: (flow) => makeSigner(async (t: Transaction) => t, flow), confirm: vi.fn(), onSigned })).rejects.toThrow(SignRefused)
     expect(onSigned).not.toHaveBeenCalled()
   })

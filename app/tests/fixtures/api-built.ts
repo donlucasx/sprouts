@@ -12,7 +12,7 @@ import {
 import { getCancelUnstakeInstructionAsync, getUnstakeInstructionAsync } from '../../../api/src/generated/staking'
 import { GUARDIAN_POOL, SKR_MINT, SKR_STAKING_PROGRAM, STAKE_CONFIG, STAKE_VAULT } from '../../../api/src/lib/constants'
 import { buildApproveOnceIxs, buildRevokeDelegationIx, buildRevokePlan, delegationPda } from '../../../api/src/lib/subscriptions'
-import { userStakePda } from '@/lib/sign'
+import { leashPda, userStakePda } from '@/lib/sign'
 
 export const USER = address('9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM')
 export const OTHER = address('7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU')
@@ -47,9 +47,10 @@ export async function cancelIx(user: Address = USER, position?: Address): Promis
   }) as Promise<Instruction>
 }
 
-/** link/[code] GET: approve once at $5 a day (DAILY_CAP_RAW), optionally the first link of a wallet with no USDC account, or a re-link. */
-export async function linkIxs(o: { capRaw?: bigint; existingInitId?: bigint; createAta?: boolean; revokeOld?: boolean; delegatee?: Address; reapprove?: boolean } = {}): Promise<Instruction[]> {
-  const ixs = (await buildApproveOnceIxs({ delegator: USER, delegatee: o.delegatee ?? PULLER, capRaw: o.capRaw ?? 5_000_000n, nonce: 42n, existingInitId: o.existingInitId, createAta: o.createAta, reapprove: o.reapprove })) as Instruction[]
+/** link/[code] GET: approve once at $5 a day (DAILY_CAP_RAW), optionally the first link of a wallet with no USDC account, or a re-link.
+ *  12-02: to this wallet's leash PDA by default (the app refuses a puller link since the audit's "Leash only" ruling). */
+export async function linkIxs(o: { capRaw?: bigint; existingInitId?: bigint; createAta?: boolean; revokeOld?: boolean; delegatee?: Address; reapprove?: boolean; startTs?: bigint } = {}): Promise<Instruction[]> {
+  const ixs = (await buildApproveOnceIxs({ delegator: USER, delegatee: o.delegatee ?? ((await leashPda(USER, USER)) as Address), startTs: o.startTs, capRaw: o.capRaw ?? 5_000_000n, nonce: 42n, existingInitId: o.existingInitId, createAta: o.createAta, reapprove: o.reapprove })) as Instruction[]
   if (o.revokeOld) ixs.unshift(buildRevokeDelegationIx({ delegator: USER, delegationPda: await delegationPda({ delegator: USER, delegatee: PULLER, nonce: 7n }) }) as Instruction)
   return ixs
 }

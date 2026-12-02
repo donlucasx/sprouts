@@ -1,5 +1,5 @@
 'use no memo' // 11-27: this file's lines are read in the current language at render; the React Compiler would cache them (i18n/useLang)
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useLayoutEffect } from 'react'
 import { Pressable, TextInput, View } from 'react-native'
 import { Card } from './Card'
 import { Button } from './Button'
@@ -54,7 +54,9 @@ export function QuestionCard(p: { question: Question; askRef?: string; onDone: (
 
   // Callers pass a new onDone each render (Home re-renders often); the timer reads the latest through a ref so it starts once.
   const doneRef = useRef(p.onDone)
-  doneRef.current = p.onDone
+  useLayoutEffect(() => {
+    doneRef.current = p.onDone   // 12-02 (lint react-hooks/refs): written after render, not during it
+  })
   useEffect(() => {
     if (!sent) return
     const timer = setTimeout(() => doneRef.current(), sentRef ? SENT_WITH_REF_MS : SENT_SHOWN_MS)

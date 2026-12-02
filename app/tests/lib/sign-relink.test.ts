@@ -40,7 +40,7 @@ describe('relink: one Seed Vault signature that revokes the old approval and mak
   it('a wallet with no USDC account and no authority yet (create, init, create delegation)', async () =>
     signed(wire(await linkIxs({ delegatee: await leashOf(USER, USER), createAta: true })), relink))
   it('on an existing authority (the create alone)', async () => signed(wire(await linkIxs({ delegatee: await leashOf(USER, USER), existingInitId: 9n })), relink))
-  it('refuses the puller (the old model) as the new delegatee', async () => refused(wire(await linkIxs({ revokeOld: true })), relink, 'plan'))
+  it('refuses the puller (the old model) as the new delegatee', async () => refused(wire(await linkIxs({ revokeOld: true, delegatee: PULLER })), relink, 'plan'))
   it('refuses an attacker key', async () => refused(wire(await linkIxs({ delegatee: ATTACKER })), relink, 'plan'))
   it('refuses the leash PDA of this wallet and ANOTHER garden (cross-pair)', async () => refused(wire(await linkIxs({ delegatee: await leashOf(USER, ATTACKER) })), relink, 'plan'))
   it('refuses the leash PDA of another delegator', async () => refused(wire(await linkIxs({ delegatee: await leashOf(ATTACKER, USER) })), relink, 'plan'))
@@ -62,7 +62,14 @@ describe('relink: one Seed Vault signature that revokes the old approval and mak
 
 describe('Review Focus 5: link after go-live (new links point at the leash PDA)', () => {
   it('link: the leash PDA of this user is accepted', async () => signed(wire(await linkIxs({ delegatee: await leashOf(USER, USER) })), link))
-  it('link: the puller is still accepted before go-live', async () => signed(wire(await linkIxs()), link))
+  // 12-02 (app-wide audit, his ruling "Leash only"): the raw puller is refused on link, as on relink.
+  it('link: the raw puller is refused (leash only)', async () => refused(wire(await linkIxs({ delegatee: PULLER })), link, 'plan'))
+  it('link: a start time far ahead (or long past) is refused; now signs', async () => {
+    const now = BigInt(Math.floor(Date.now() / 1000))
+    await refused(wire(await linkIxs({ startTs: now + 86_400n * 365n })), link, 'plan')
+    await refused(wire(await linkIxs({ startTs: now - 7_200n })), link, 'plan')
+    await signed(wire(await linkIxs({ startTs: now })), link)
+  })
   // 10-27 WAL-002 rejection: the store reviewer's wallet (reviewer1.skr) had no authority and no USDC account, the first link's full shape
   it('link: a fresh wallet on the leash (ATA create, init, create)', async () => signed(wire(await linkIxs({ delegatee: await leashOf(USER, USER), createAta: true })), link))
   it('link: the leash PDA of another user is refused', async () => refused(wire(await linkIxs({ delegatee: await leashOf(USER, ATTACKER) })), link, 'plan'))
@@ -117,7 +124,8 @@ describe('relink: the exact shape (contracts 5.5, 6; AMEND 10-04 s20)', () => {
   it('a relink handed to the link check still signs (link accepts the leash PDA too); a link to the puller handed to relink does not', async () => {
     const ixs = await linkIxs({ delegatee: await leashOf(USER, USER), revokeOld: true })
     await signed(wire(ixs), link)
-    await refused(wire(await linkIxs({ revokeOld: true })), relink, 'plan')
+    await refused(wire(await linkIxs({ revokeOld: true, delegatee: PULLER })), relink, 'plan')
+    await refused(wire(await linkIxs({ revokeOld: true, delegatee: PULLER })), link, 'plan')   // 12-02: and link refuses it too
   })
 })
 

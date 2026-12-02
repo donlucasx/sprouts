@@ -32,6 +32,13 @@ export const API_UNANSWERED = en["api.unanswered"];
 export const apiUnanswered = (): string => t("api.unanswered");
 export const requestFailed = (status: number): string => t("api.requestFailed", { status });
 
+/**
+ * 12-02 (app-wide audit): React Native's fetch has no timeout, so a dropped connection left a confirm spinner (Back disabled) up for
+ * good. A call without its own signal gives up after this long; every user route answers inside its 60 s maxDuration, so this never
+ * cuts a real answer. Giving up reads as "not known yet" (API_UNANSWERED), never "Nothing moved": the request may have been sent.
+ */
+export const API_TIMEOUT_MS = 75_000;
+
 /** One fetch for every call: JSON in, JSON out, the session bearer when there is one, the API's own sentence on failure. */
 export async function api<T>(path: string, init: { method?: "GET" | "POST" | "PUT"; body?: unknown; auth?: boolean; signal?: AbortSignal } = {}): Promise<T> {
   if (LEND_MOCK) {
@@ -49,8 +56,10 @@ export async function api<T>(path: string, init: { method?: "GET" | "POST" | "PU
   let res: Response;
   let text: string;
   const t0 = Date.now();
+  const timeout = init.signal ? null : new AbortController();
+  const timer = timeout ? setTimeout(() => timeout.abort(), API_TIMEOUT_MS) : null;
   try {
-    res = await fetch(`${API_ORIGIN}${path}`, { method: init.method ?? "GET", headers, body: init.body === undefined ? undefined : JSON.stringify(init.body), signal: init.signal });
+    res = await fetch(`${API_ORIGIN}${path}`, { method: init.method ?? "GET", headers, body: init.body === undefined ? undefined : JSON.stringify(init.body), signal: init.signal ?? timeout?.signal });
     text = await res.text();
   } catch (e) {
     // A dropped connection can land after the request was sent: the outcome is unknown, so it is never "Nothing moved." (an abort is the caller's own).
@@ -58,6 +67,8 @@ export async function api<T>(path: string, init: { method?: "GET" | "POST" | "PU
     // Dev builds only: the real network error behind the generic line (10-07: the Seeker's sign-in got 200 at the API, the app saw nothing).
     if (typeof __DEV__ !== "undefined" && __DEV__) console.warn(`[api] ${path} threw: ${e instanceof Error ? `${e.name}: ${e.message}` : String(e)}`);
     throw new ApiError(0, apiUnanswered());
+  } finally {
+    if (timer) clearTimeout(timer);
   }
   if (typeof __DEV__ !== "undefined" && __DEV__) console.log(`[api] ${init.method ?? "GET"} ${path} ${res.status} ${Date.now() - t0} ms`);
   let json: { error?: string } = {};
