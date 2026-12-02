@@ -15,6 +15,7 @@ function fakeDb(rows: Record<string, unknown[]>) {
       select: (c?: string) => { calls.push(`${table} select ${c ?? "*"}`); return q; },
       eq: (c: string, v: unknown) => { calls.push(`${table} eq ${c}=${String(v)}`); return q; },
       is: (c: string, v: unknown) => { calls.push(`${table} is ${c}=${String(v)}`); return q; },
+      gt: (c: string, v: unknown) => { calls.push(`${table} gt ${c}=${String(v)}`); return q; },
       in: (c: string, v: unknown[]) => { calls.push(`${table} in ${c}=${v.join(",")}`); return q; },
       order: (c: string) => { calls.push(`${table} order ${c}`); return q; },
       range: (from: number, to: number) => { calls.push(`${table} range ${from}-${to}`); return q; },   // 12-02: unplantedSwaps is paged
@@ -39,7 +40,7 @@ describe("SupabaseRepo swap parts read (0013)", () => {
     const got = await repo.unplantedSwaps("W");
     expect(got.map((s) => [s.signature, s.owedCents, s.partInFlight])).toEqual([["S", 500, true], ["T", 300, false], ["Z", 0, false]]);   // P paid off
     expect(calls).toEqual([
-      "swaps select *", "swaps eq wallet_pubkey=W", "swaps is planting_id=null", "swaps order ts", "swaps order signature", "swaps range 0-999",
+      "swaps select *", "swaps eq wallet_pubkey=W", "swaps is planting_id=null", "swaps gt roundup_cents=0", "swaps order ts", "swaps order signature", "swaps range 0-999",
       "swap_parts select planting_id, signature, cents, plantings!inner(status)", "swap_parts in signature=S,T,Z,P", "swap_parts in plantings.status=sent,confirmed",
     ]);
   });

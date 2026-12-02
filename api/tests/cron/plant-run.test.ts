@@ -3089,3 +3089,17 @@ describe("booking order and the daily repair of an unbooked confirmed planting (
     expect(repo.plantings.get(p.id)!.sharesMinted).toBe(1_000_000_000n);
   });
 });
+
+// 12-02 (app-wide audit 1.1, Kimi scope): two wallets held ~1,000 unplanted swaps, most of them whole-dollar (0-cent round-ups), and
+// the unpaged read saw only the oldest 1,000: they never reached their threshold. Zero round-ups are now never pending nor claimed.
+describe("zero round-ups are never pending and never claimed (audit 1.1)", () => {
+  it("1,100 whole-dollar swaps ahead of real change: the planting claims only the real round-ups; the zeros stay unclaimed", async () => {
+    const repo = await seeded([...Array(1100).fill(0), 83, 62, 70]);
+    expect((await repo.unplantedSwaps("W")).map((s) => s.roundupCents)).toEqual([83, 62, 70]);
+    const r = await runPlanting({ repo, now: NOW, chain: fakeChain() });
+    expect(r.planted.length).toBe(1);
+    const swaps = [...repo.swaps.values()];
+    expect(swaps.filter((s) => s.roundupCents > 0).every((s) => s.plantingId !== null)).toBe(true);
+    expect(swaps.filter((s) => s.roundupCents === 0).every((s) => s.plantingId === null)).toBe(true);
+  });
+});

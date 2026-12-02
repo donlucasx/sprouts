@@ -272,8 +272,9 @@ export class SupabaseRepo implements Repo {
 
   async unplantedSwaps(walletPubkey: string) {
     // 12-02 (audit 1.1): paged. Unpaged it stopped at the 1,000 oldest; a wallet whose oldest 1,000 were 0-cent round-ups (jporta
-    // 1,004, 9qtj 985) then never reached its threshold, never planted and never cleared them.
-    const swaps = await this.manyPaged(() => this.db.from("swaps").select().eq("wallet_pubkey", walletPubkey).is("planting_id", null).order("ts").order("signature"), swapRow);
+    // 1,004, 9qtj 985) then never reached its threshold, never planted and never cleared them. Zero round-ups (whole-dollar swaps)
+    // are left out: they owe nothing, so they are never claimed and never fill the list (Kimi scope: stop claiming them).
+    const swaps = await this.manyPaged(() => this.db.from("swaps").select().eq("wallet_pubkey", walletPubkey).is("planting_id", null).gt("roundup_cents", 0).order("ts").order("signature"), swapRow);
     // Cap carry round 2 (0013): a failed read throws (the run's "build failed"); never a planting from round-ups read without their parts.
     const parts = await this.partsBySwap(swaps.map((s) => s.signature));
     return swaps.map((s) => ({ ...s, owedCents: s.roundupCents - (parts.get(s.signature)?.cents ?? 0), partInFlight: parts.get(s.signature)?.inFlight ?? false })).filter((s) => !parts.has(s.signature) || s.owedCents > 0);   // a swap paid off in parts is not pending; a zero round-up still is, as before

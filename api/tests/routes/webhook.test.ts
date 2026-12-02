@@ -135,7 +135,7 @@ describe("POST /api/webhooks/helius", () => {
     getTransactionMock.mockResolvedValueOnce(onChain(now, "UnpriceableX")).mockResolvedValueOnce(onChain(now, "UnpriceableX")).mockResolvedValueOnce(onChain(now, "UnpriceableX")).mockResolvedValueOnce(onChain(now, "PricedY"));
     priceMock.mockImplementation(async (m) => (m === "PricedY" ? 0.00002 : null));
     await deliverMany([swapOf("UnpriceableX", 0), swapOf("UnpriceableX", 1), swapOf("UnpriceableX", 2), swapOf("PricedY", 3)]);
-    const booked = await repo.unplantedSwaps("WALLET");
+    const booked = [...repo.swaps.values()].filter((s) => s.walletPubkey === "WALLET").sort((a, b) => a.ts.getTime() - b.ts.getTime());
     expect(booked.map((b) => b.signature)).toEqual([sigOf(3)]);
     expect(priceMock.mock.calls.filter(([m]) => m === "UnpriceableX").length).toBeLessThanOrEqual(4);   // 2 reads, each an attempt plus its retry
     expect(priceMock.mock.calls.some(([m]) => m === "PricedY")).toBe(true);
@@ -146,12 +146,12 @@ describe("POST /api/webhooks/helius", () => {
     getTransactionMock.mockResolvedValue(onChain(now, "Unknown1"));
     const u = unpricedTx();
     await deliverMany([u]);
-    expect(await repo.unplantedSwaps("WALLET")).toEqual([]);
+    expect([...repo.swaps.values()].filter((s) => s.walletPubkey === "WALLET").sort((a, b) => a.ts.getTime() - b.ts.getTime())).toEqual([]);
     priceMock.mockResolvedValue(0.00002);
     await deliverMany([u]);
-    expect((await repo.unplantedSwaps("WALLET")).length).toBe(1);
+    expect(([...repo.swaps.values()].filter((s) => s.walletPubkey === "WALLET").sort((a, b) => a.ts.getTime() - b.ts.getTime())).length).toBe(1);
     await deliverMany([u]);
-    expect((await repo.unplantedSwaps("WALLET")).length).toBe(1);
+    expect(([...repo.swaps.values()].filter((s) => s.walletPubkey === "WALLET").sort((a, b) => a.ts.getTime() - b.ts.getTime())).length).toBe(1);
   });
 
   it("zero_roundup events count toward MAX_REFUSAL_EVENTS_PER_DELIVERY", async () => {

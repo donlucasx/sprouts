@@ -198,7 +198,7 @@ describe("a Titan sell paid in SOL with no transfer to the wallet", () => {
     const repo = await repoWithWallet();
     const r = await bookSwap({ repo, tx: titan(), priceUsd: prices });
     expect(r.booked).toBe(true);
-    const [row] = await repo.unplantedSwaps("WALLET");
+    const [row] = [...repo.swaps.values()].filter((s) => s.walletPubkey === "WALLET").sort((a, b) => a.ts.getTime() - b.ts.getTime());
     expect([row.inMint, row.outMint]).toEqual([GKHG, WSOL]);
   });
 
@@ -352,7 +352,7 @@ describe("a route that sends the wallet's wSOL out and back", () => {
     const repo = await repoWithWallet();
     const r = await bookSwap({ repo, tx, priceUsd: async () => null });
     expect(r.booked).toBe(true);
-    const [s] = await repo.unplantedSwaps("WALLET");
+    const [s] = [...repo.swaps.values()].filter((s) => s.walletPubkey === "WALLET").sort((a, b) => a.ts.getTime() - b.ts.getTime());
     expect(s.usdSizeCents).toBe(100);
     expect(s.inMint).toBe(USDC);
   });

@@ -218,9 +218,10 @@ export class MemoryRepo implements Repo {
   }
 
   async unplantedSwaps(walletPubkey: string) {
-    const mine = [...this.swaps.values()].filter((s) => s.walletPubkey === walletPubkey && s.plantingId === null).sort((a, b) => a.ts.getTime() - b.ts.getTime());
+    // 12-02 (audit 1.1): a zero round-up is never owed anything, so it is never pending (as supabase.ts)
+    const mine = [...this.swaps.values()].filter((s) => s.walletPubkey === walletPubkey && s.plantingId === null && s.roundupCents > 0).sort((a, b) => a.ts.getTime() - b.ts.getTime());
     const parts = await this.partsBySwap(mine.map((s) => s.signature));
-    return mine.map((s) => ({ ...s, owedCents: s.roundupCents - (parts.get(s.signature)?.cents ?? 0), partInFlight: parts.get(s.signature)?.inFlight ?? false })).filter((s) => !parts.has(s.signature) || s.owedCents > 0);   // a swap paid off in parts is not pending; a zero round-up still is, as before
+    return mine.map((s) => ({ ...s, owedCents: s.roundupCents - (parts.get(s.signature)?.cents ?? 0), partInFlight: parts.get(s.signature)?.inFlight ?? false })).filter((s) => !parts.has(s.signature) || s.owedCents > 0);   // a swap paid off in parts is not pending
   }
 
   async partsBySwap(signatures: string[], excludePlantingId?: string) {

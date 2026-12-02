@@ -22,3 +22,8 @@ create index if not exists withdrawals_open on withdrawals (unstake_ts) where wi
 
 -- stake_adjustments: the reconcile's per-user ledger.
 create index if not exists stake_adjustments_user_ts on stake_adjustments (user_pubkey, ts);
+
+-- swaps_unplanted (0001) follows unplantedSwaps, which since 12-02 (audit 1.1) leaves out zero round-ups (whole-dollar swaps: they owe
+-- nothing and are no longer claimed into plantings). Rebuilt with that predicate so they never enter the index.
+drop index if exists swaps_unplanted;
+create index swaps_unplanted on swaps (wallet_pubkey, ts, signature) where planting_id is null and roundup_cents > 0;
