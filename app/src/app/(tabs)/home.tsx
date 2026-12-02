@@ -285,9 +285,10 @@ export default function Home() {
   const notice = toppedUp && usdcCard?.topUp ? null : usdcCard
   // after OK: once a read lands without the no-USDC card, stop holding it back (a later empty wallet shows it again)
   const usdcCardGone = !usdcCard?.topUp
-  useEffect(() => {
-    if (toppedUp?.dismissed && usdcCardGone) setToppedUp(null)
-  }, [toppedUp, usdcCardGone])
+  // 12-02 (app-wide audit, CRITICAL): this was a useEffect AFTER the early returns above, so a render that returned early (a first
+  // sign-in with nothing cached, a 401, an offline first open) had one hook fewer than the next and React threw. State adjusted during
+  // render instead (React's documented pattern; guarded, so it settles in one extra render), and no hook below the early returns.
+  if (toppedUp?.dismissed && usdcCardGone) setToppedUp(null)
   const stopped = stoppedNotice(me)
   const noWallet = showLinkPrompt(me)
   // R96, R184 and R186: the one line and the can decided together, so they always agree; the can is in colour only while a bud waits.
