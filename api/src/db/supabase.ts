@@ -63,7 +63,9 @@ export class SupabaseRepo implements Repo {
   }
 
   async getUser(pubkey: string) {
-    const { data } = await this.db.from("users").select().eq("seed_vault_pubkey", pubkey).maybeSingle();
+    // 12-02 (audit 1.9): a read error throws; before, a blip read as "no such user".
+    const { data, error } = await this.db.from("users").select().eq("seed_vault_pubkey", pubkey).maybeSingle();
+    if (error) throw new Error(error.message);
     return data ? userRow(data as Row) : null;
   }
 
@@ -126,14 +128,19 @@ export class SupabaseRepo implements Repo {
 
   /** An upsert on the wallet: a re-link resets the delegation, cap, status and webhook flag; the ledger columns are untouched. */
   async addWallet(w: { pubkey: string; userPubkey: string; delegationPda: string; dailyCapCents: number; webhookAdded?: boolean; linkModel?: T.LinkModel }) {
+    // 12-02 (audit 1.7): a wallet re-linked after a REVOKE starts its link date again, so the swap check (which reads back no further
+    // than it) never books round-ups for swaps made while the user had opted out. An active wallet re-linking keeps its date.
+    const wasRevoked = (await this.getWallet(w.pubkey))?.status === "revoked";
     return this.one(this.db.from("wallets").upsert(
-      { pubkey: w.pubkey, user_pubkey: w.userPubkey, delegation_pda: w.delegationPda, daily_cap_cents: w.dailyCapCents, status: "active", webhook_added: w.webhookAdded ?? false, ...(w.linkModel ? { link_model: w.linkModel } : {}) },
+      { pubkey: w.pubkey, user_pubkey: w.userPubkey, delegation_pda: w.delegationPda, daily_cap_cents: w.dailyCapCents, status: "active", webhook_added: w.webhookAdded ?? false, ...(w.linkModel ? { link_model: w.linkModel } : {}), ...(wasRevoked ? { created_at: new Date().toISOString() } : {}) },
       { onConflict: "pubkey" },
     ).select().single(), walletRow);
   }
 
   async getWallet(pubkey: string) {
-    const { data } = await this.db.from("wallets").select().eq("pubkey", pubkey).maybeSingle();
+    // 12-02 (audit 1.9): a read error throws; before, a blip read as "not linked" and the webhook dropped the swap without an event.
+    const { data, error } = await this.db.from("wallets").select().eq("pubkey", pubkey).maybeSingle();
+    if (error) throw new Error(error.message);
     return data ? walletRow(data as Row) : null;
   }
 
@@ -678,7 +685,9 @@ export class SupabaseRepo implements Repo {
   }
 
   async peekLinkCode(code: string) {
-    const { data } = await this.db.from("link_codes").select().eq("code", code).eq("used", false).gt("expires_at", new Date().toISOString()).maybeSingle();
+    // 12-02 (audit 1.9): a read error throws (link/confirm's "wallet taken" check must not pass on a blip).
+    const { data, error } = await this.db.from("link_codes").select().eq("code", code).eq("used", false).gt("expires_at", new Date().toISOString()).maybeSingle();
+    if (error) throw new Error(error.message);
     return data ? linkCodeRow(data as Row) : null;
   }
 

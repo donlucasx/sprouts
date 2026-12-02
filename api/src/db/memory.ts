@@ -176,7 +176,8 @@ export class MemoryRepo implements Repo {
     const existing = this.wallets.get(w.pubkey);
     const row: T.WalletRow = {
       ...rest, status: "active", webhookAdded,
-      ledgerCents: { ...(existing?.ledgerCents ?? {}) }, createdAt: existing?.createdAt ?? new Date(),
+      // 12-02 (audit 1.7): a re-link after a revoke starts the link date again (as supabase.ts)
+      ledgerCents: { ...(existing?.ledgerCents ?? {}) }, createdAt: existing && existing.status !== "revoked" ? existing.createdAt : new Date(),
       linkModel: linkModel ?? existing?.linkModel ?? "puller",
     };
     this.wallets.set(w.pubkey, row);

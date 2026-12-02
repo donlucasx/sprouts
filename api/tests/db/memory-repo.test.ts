@@ -382,3 +382,19 @@ describe("MemoryRepo withdrawal closes are guarded", () => {
     expect(rows.find((x) => x.id === b.id)!.withdrawSignature).toBeNull();
   });
 });
+
+// 12-02 (app-wide audit 1.7): the swap check reads back no further than a wallet's link date.
+describe("addWallet: the link date after a revoke", () => {
+  it("a re-link after a revoke starts the link date again; an active wallet re-linking keeps its date", async () => {
+    const repo = new MemoryRepo();
+    await repo.upsertUser({ seedVaultPubkey: "U", sgtMint: "M", skrName: null });
+    const first = await repo.addWallet({ pubkey: "W", userPubkey: "U", delegationPda: "D1", dailyCapCents: 500 });
+    await new Promise((r) => setTimeout(r, 5));
+    const again = await repo.addWallet({ pubkey: "W", userPubkey: "U", delegationPda: "D2", dailyCapCents: 500 });
+    expect(again.createdAt.getTime()).toBe(first.createdAt.getTime());
+    await repo.setWalletStatus("W", "revoked");
+    await new Promise((r) => setTimeout(r, 5));
+    const relinked = await repo.addWallet({ pubkey: "W", userPubkey: "U", delegationPda: "D3", dailyCapCents: 500 });
+    expect(relinked.createdAt.getTime()).toBeGreaterThan(first.createdAt.getTime());
+  });
+});
