@@ -81,6 +81,9 @@ describe("link approval with the opt-in setup (Task 17a)", () => {
   });
 
   it("no setup param: today's approval exactly (no setup read, no setupAccounts key), byte for byte the same as an ignored setup", async () => {
+    // 12-02: the approval's start time is the current second; pinned so the builds compared below never straddle a second (it was flaky)
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    try {
     const plain = await (await get(`wallet=${SEEKER}`)).json();
     expect(plain.transaction).toBeTypeOf("string");
     expect("setupAccounts" in plain).toBe(false);
@@ -93,6 +96,9 @@ describe("link approval with the opt-in setup (Task 17a)", () => {
       expect(t.setupAccounts).toBe(0);
     }
     expect(chain.multiReads).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("setup=3, 7 missing, enough SOL: 3 leading creates (largest share first), then today's approval; setupAccounts 3", async () => {

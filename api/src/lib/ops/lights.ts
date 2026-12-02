@@ -26,7 +26,7 @@ const maker = (key: LightKey) => (state: LightState, fact: string, action?: stri
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** Skip reasons `plant-run.ts` emits that need no attention (confirmed against its `reason:` literals). */
-export const BENIGN_SKIP_REASONS: readonly string[] = ["no usdc", "paused", "below threshold", "cap reached", "revoked", "relink needed", "not first", "part in flight"];
+export const BENIGN_SKIP_REASONS: readonly string[] = ["no usdc", "paused", "below threshold", "cap reached", "revoked", "relink needed", "not first", "part in flight", "no leg enabled", "accounts unreadable"];   // 12-02 (rent C, Kimi review #2): a missing-account wait is counted by asset_account_missing, not the light
 
 const MIN = 60_000;
 const HOUR = 3_600_000;
