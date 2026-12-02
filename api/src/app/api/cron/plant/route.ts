@@ -32,16 +32,17 @@ const MOVES_DEADLINE_MS = 150_000;
 /** The planting run starts no wallet past this (Review M1); since 11-27 also the last moment any of the route's Jupiter waits may end. */
 const PLANTING_DEADLINE_MS = 240_000;
 /**
- * 11-13: the withdrawal crank starts no new withdrawal past this many ms, so a started one's send and confirm have ~50 s before the
- * old 300 s kill (now 800 s). The ladder: planting starts no wallet past 240 s, the crank none past 250 s, the remainder retry none past 260 s, the
- * reconcile none past 700 s (11-25); 800 s kill.
+ * 12-02 (app-wide audit 1.3, Kimi scope: crank first AND its own budget): the withdrawal crank runs FIRST and starts no new withdrawal
+ * past this many ms from its OWN start. Before, it ran after planting with a deadline of 250 s from the route's start, while planting
+ * may start a wallet at 240 s and finish one past 270 s: on a busy day no SKR withdrawal was delivered (12-02: 7 deferred), against
+ * the app's "48 hours". The planting window moves out by however long the crank took, so planting keeps its full 240 s.
  */
-const WITHDRAW_DEADLINE_MS = 250_000;
+const WITHDRAW_BUDGET_MS = 90_000;
 /**
- * Audit F1: the retry of unrecorded remainders (after the crank, before the reconcile) starts no new read past this many ms. At most
- * 20 reads of one transaction each; one in flight at 260 s ends well before the reconcile's own 700 s stop and the 800 s kill.
+ * Audit F1: the retry of unrecorded remainders (after planting) starts no new read past this many ms from its own start. At most 20
+ * reads of one transaction each; the route's 800 s kill is far away (the reconcile has its own route since 11-30).
  */
-const REMAINDERS_DEADLINE_MS = 260_000;
+const REMAINDERS_BUDGET_MS = 20_000;
 /** 11-07 run lock: a claimed run not finished after this long died (the route's limit is 800 s), so its day can be claimed again. */
 const RUN_STALE_MS = 15 * 60_000;   // 11-25 (Kimi): above maxDuration 800 s, so a live run is never taken for dead
 
@@ -108,16 +109,25 @@ export async function GET(request: Request) {
       return apiError("busy", { error: "Another run is going." }, { status: 409 });
     }
     run = { repo, day, startedAt: now };
+    // 12-02 (audit 1.3): the withdrawal crank first, on its own budget (see WITHDRAW_BUDGET_MS).
+    // Kimi M4: the crank is tolerated like a step (the rest of the day still runs; null in the record, red on the ops light), but a
+    // throw there used to fail the run and alert the founder, so it still alerts.
+    const crankStarted = Date.now();
+    const withdrawals = await step("withdrawals", () => runWithdrawCrank({ repo, now, deadlineMs: crankStarted + WITHDRAW_BUDGET_MS, chain: { readPosition: (u) => readPosition(address(u)), crankWithdraw: (u) => crankWithdraw(address(u)) } }), async (e) => {
+      await alertFounder({ channel: "ops", title: "Withdrawal crank failed", text: errorText(e).slice(0, 300), todo: "Check the Vercel logs for /api/cron/plant; no withdrawals were finished today until it is re-run" }).catch(() => {});
+    });
+    // Every later deadline moves out by the crank's time, so the Yield Manager steps and planting keep their windows.
+    const base = startedMs + (Date.now() - crankStarted);
     // The Yield Manager's steps before the planting run (spec 6.1): snapshot the venues, then the coins (its lending legs read today's
     // venue rows), decide each stop's split, apply to users, propose moves. Budgets: decide 90 s (DECIDE_BUDGET_MS); the moves step
     // reads no position past 150 s from the start; planting starts no new wallet past 240 s, the crank none past 250 s, the
     // remainder retry none past 260 s, the reconcile none past 700 s; the whole route has 800 s (11-25).
     // realVenueReads() is built inside each step, so a missing JUPITER_API_KEY or RPC fails that step loudly in the log, not the run.
     const venues = await step("venues", () => snapshotVenues({ repo, now, reads: realVenueReads() }));
-    const coins = await step("snapshot", () => snapshotCoins({ repo, now, reads: realCoinReads(repo, now, startedMs + PLANTING_DEADLINE_MS) }));
+    const coins = await step("snapshot", () => snapshotCoins({ repo, now, reads: realCoinReads(repo, now, base + PLANTING_DEADLINE_MS) }));
     const splits = await step("decide", () => decideSplits({ repo, now, model: process.env.ANTHROPIC_API_KEY ? callConversation : null, scout: () => scoutYields(realVenueReads()) }));
     const applied = await step("apply", () => applyToUsers({ repo, now }));
-    const movesDeadlineMs = startedMs + MOVES_DEADLINE_MS;
+    const movesDeadlineMs = base + MOVES_DEADLINE_MS;
     // R337: moves are OFF unless MOVES_ENABLED is exactly "true" (unset = off); switched on after one real move works on a phone.
     const movesOn = movesEnabled();
     const moves = !movesOn ? null : await step("moves", async () => {
@@ -141,15 +151,10 @@ export async function GET(request: Request) {
       });
     });
     const chain = realPlantingChain();
-    const planting = await runPlanting({ repo, now, chain, deadlineMs: startedMs + PLANTING_DEADLINE_MS });
-    // 11-13: the crank starts no new withdrawal past 250 s (the 429 retry can stretch the run); the rest wait for the next run.
-    // Kimi M4: the crank is tolerated like a step (the rest of the day still runs; null in the record, red on the ops light), but a
-    // throw there used to fail the run and alert the founder, so it still alerts.
-    const withdrawals = await step("withdrawals", () => runWithdrawCrank({ repo, now, deadlineMs: startedMs + WITHDRAW_DEADLINE_MS, chain: { readPosition: (u) => readPosition(address(u)), crankWithdraw: (u) => crankWithdraw(address(u)) } }), async (e) => {
-      await alertFounder({ channel: "ops", title: "Withdrawal crank failed", text: errorText(e).slice(0, 300), todo: "Check the Vercel logs for /api/cron/plant; no withdrawals were finished today until it is re-run" }).catch(() => {});
-    });
+    const planting = await runPlanting({ repo, now, chain, deadlineMs: base + PLANTING_DEADLINE_MS });
     // Audit F1: leftover change a booking could not record (an SKR or WSOL/USDC surplus still NULL), retried for 14 days, written once.
-    const remainders = await step("remainders", () => retryUnrecordedRemainders({ repo, now, chain, deadlineMs: startedMs + REMAINDERS_DEADLINE_MS }));
+    const remaindersStarted = Date.now();
+    const remainders = await step("remainders", () => retryUnrecordedRemainders({ repo, now, chain, deadlineMs: remaindersStarted + REMAINDERS_BUDGET_MS }));
     // 11-30 (Kimi share-gap scope B): the SKR stake reconcile (R61) moved to its own daily route, /api/cron/reconcile at 12:00 UTC, with
     // every user and a worker pool; it no longer runs here (two reconciles racing could book one stake twice).
     // 10-26: every linked wallet still on the swap webhook (founder alert when not).

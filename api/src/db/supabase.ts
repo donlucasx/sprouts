@@ -32,13 +32,15 @@ export class SupabaseRepo implements Repo {
 
   /** 11-30: every row of an unbounded list. PostgREST answers at most 1000 rows per request (listUsers silently stopped at 1000 of
    *  1791 users, so the newest were never reconciled): pages of 1000 until a short page. `q` builds a fresh, ORDERED query per page. */
-  private async manyPaged<TOut>(q: () => { range(from: number, to: number): PromiseLike<{ data: unknown; error: { message: string } | null }> }, map: (r: Row) => TOut): Promise<TOut[]> {
+  private async manyPaged<TOut>(q: () => { range(from: number, to: number): PromiseLike<{ data: unknown; error: { message: string } | null }> }, map: (r: Row) => TOut, max = Number.POSITIVE_INFINITY): Promise<TOut[]> {
     const out: TOut[] = [];
-    for (let from = 0; ; from += PAGE_ROWS) {
-      const page = await this.many(q().range(from, from + PAGE_ROWS - 1), map);
+    for (let from = 0; from < max; from += PAGE_ROWS) {
+      const to = Math.min(from + PAGE_ROWS, max) - 1;
+      const page = await this.many(q().range(from, to), map);
       out.push(...page);
-      if (page.length < PAGE_ROWS) return out;
+      if (page.length < to - from + 1) return out;
     }
+    return out;
   }
 
   private async many<TOut>(q: PromiseLike<{ data: unknown; error: { message: string } | null }>, map: (r: Row) => TOut): Promise<TOut[]> {
@@ -119,7 +121,7 @@ export class SupabaseRepo implements Repo {
   }
 
   async listManagedRules() {
-    return this.many(this.db.from("rules").select().eq("managed", true), rulesRow);
+    return this.manyPaged(() => this.db.from("rules").select().eq("managed", true).order("user_pubkey"), rulesRow);   // 12-02 audit 1.4: paged
   }
 
   /** An upsert on the wallet: a re-link resets the delegation, cap, status and webhook flag; the ledger columns are untouched. */
@@ -233,7 +235,7 @@ export class SupabaseRepo implements Repo {
   }
 
   async listPausedWallets() {
-    return this.many(this.db.from("wallets").select().eq("status", "paused"), walletRow);
+    return this.manyPaged(() => this.db.from("wallets").select().eq("status", "paused").order("pubkey"), walletRow);   // 12-02 audit 1.4: paged
   }
 
   async listWalletsOf(userPubkey: string) {
@@ -262,7 +264,9 @@ export class SupabaseRepo implements Repo {
   }
 
   async unplantedSwaps(walletPubkey: string) {
-    const swaps = await this.many(this.db.from("swaps").select().eq("wallet_pubkey", walletPubkey).is("planting_id", null).order("ts"), swapRow);
+    // 12-02 (audit 1.1): paged. Unpaged it stopped at the 1,000 oldest; a wallet whose oldest 1,000 were 0-cent round-ups (jporta
+    // 1,004, 9qtj 985) then never reached its threshold, never planted and never cleared them.
+    const swaps = await this.manyPaged(() => this.db.from("swaps").select().eq("wallet_pubkey", walletPubkey).is("planting_id", null).order("ts").order("signature"), swapRow);
     // Cap carry round 2 (0013): a failed read throws (the run's "build failed"); never a planting from round-ups read without their parts.
     const parts = await this.partsBySwap(swaps.map((s) => s.signature));
     return swaps.map((s) => ({ ...s, owedCents: s.roundupCents - (parts.get(s.signature)?.cents ?? 0), partInFlight: parts.get(s.signature)?.inFlight ?? false })).filter((s) => !parts.has(s.signature) || s.owedCents > 0);   // a swap paid off in parts is not pending; a zero round-up still is, as before
@@ -335,7 +339,7 @@ export class SupabaseRepo implements Repo {
   }
 
   async listSentPlantings(olderThan: Date) {
-    return this.many(this.db.from("plantings").select().eq("status", "sent").lt("ts", olderThan.toISOString()), plantingRow);
+    return this.manyPaged(() => this.db.from("plantings").select().eq("status", "sent").lt("ts", olderThan.toISOString()).order("ts").order("id"), plantingRow);   // 12-02 audit 1.4
   }
 
   async plantingLegs(plantingId: string) {
@@ -435,8 +439,8 @@ export class SupabaseRepo implements Repo {
   }
 
   async listConfirmedPlantings(userPubkey: string, limit?: number) {
-    const q = this.db.from("plantings").select().eq("user_pubkey", userPubkey).eq("status", "confirmed").order("ts");
-    return this.many(limit === undefined ? q : q.limit(limit), plantingRow);
+    // 12-02 (audit 1.4): paged; unpaged the stake reconcile saw only the oldest 1,000 and booked newer SKR plantings as own stake.
+    return this.manyPaged(() => this.db.from("plantings").select().eq("user_pubkey", userPubkey).eq("status", "confirmed").order("ts").order("id"), plantingRow, limit);
   }
 
   async addStakeAdjustment(a: Omit<T.StakeAdjustmentRow, "id" | "ts">) {
@@ -445,7 +449,7 @@ export class SupabaseRepo implements Repo {
   }
 
   async listStakeAdjustments(userPubkey: string) {
-    return this.many(this.db.from("stake_adjustments").select().eq("user_pubkey", userPubkey).order("ts"), stakeAdjustmentRow);
+    return this.manyPaged(() => this.db.from("stake_adjustments").select().eq("user_pubkey", userPubkey).order("ts").order("id"), stakeAdjustmentRow);   // 12-02 audit 1.4
   }
 
   async addWatcherCall(c: NewWatcherCall) {
@@ -466,9 +470,9 @@ export class SupabaseRepo implements Repo {
   }
   /** Summed here, not in SQL: at $0.001 a call the month's cap is ten thousand rows of one column, read once per call. */
   async watcherSpendMicrocents(since: Date) {
-    const { data, error } = await this.db.from("watcher_calls").select("cost_microcents").gte("ts", since.toISOString());
-    if (error) throw new Error(error.message);
-    return ((data ?? []) as Row[]).reduce((sum, r) => sum + Number(r.cost_microcents), 0);
+    // 12-02 (audit 1.4, Kimi 9): paged; past 1,000 calls in a month the sum undercounted and the AI budget cap stopped binding.
+    const rows = await this.manyPaged(() => this.db.from("watcher_calls").select("id, cost_microcents").gte("ts", since.toISOString()).order("id"), (r) => Number(r.cost_microcents));
+    return rows.reduce((sum, c) => sum + c, 0);
   }
   async watcherCallsBy(userPubkey: string, since: Date) {
     const { count, error } = await this.db.from("watcher_calls").select("id", { count: "exact", head: true }).eq("user_pubkey", userPubkey).gte("ts", since.toISOString());
@@ -730,7 +734,8 @@ export class SupabaseRepo implements Repo {
   }
 
   async listWithdrawals(userPubkey: string, limit: number) {
-    return this.many(this.db.from("withdrawals").select().eq("user_pubkey", userPubkey).order("unstake_ts", { ascending: false }).order("id", { ascending: false }).limit(limit), withdrawalRow);
+    // 12-02 (audit 1.4): paged up to `limit` (callers pass 10,000; PostgREST capped it at 1,000, newest first, so the oldest vanished).
+    return this.manyPaged(() => this.db.from("withdrawals").select().eq("user_pubkey", userPubkey).order("unstake_ts", { ascending: false }).order("id", { ascending: false }), withdrawalRow, limit);
   }
 
   async dueWithdrawals(before: Date) {

@@ -87,7 +87,7 @@ describe("cron route", () => {
     expect(body.reconciled).toBeUndefined();   // 11-30: the reconcile runs in /api/cron/reconcile
   });
 
-  it("audit F1: retries unrecorded remainders after the crank with its own 260 s cutoff, and reports them in the run record", async () => {
+  it("audit F1: retries unrecorded remainders after planting with its own 20 s budget (12-02), and reports them in the run record", async () => {
     const { retryUnrecordedRemainders } = await import("@/lib/plant-run");
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     // A confirmed SKR planting with its surplus still NULL: the route's real chain read fails here (rpc mocked), so it stays missing.
@@ -98,13 +98,30 @@ describe("cron route", () => {
     await repo.setPlantingStatus(p.id, "confirmed");
     const started = Date.now();
     const res = await get();
+    const ended = Date.now();
     err.mockRestore();
     const body = (await res.json()) as { remainders: unknown };
     expect(body.remainders).toEqual({ retried: 1, recorded: 0, still_missing: 1, deferred: 0 });
     const arg = vi.mocked(retryUnrecordedRemainders).mock.calls.at(-1)![0];
-    expect(arg.deadlineMs - started).toBeGreaterThanOrEqual(259_000);
-    expect(arg.deadlineMs - started).toBeLessThanOrEqual(261_000);
+    expect(arg.deadlineMs).toBeGreaterThanOrEqual(started + 20_000);
+    expect(arg.deadlineMs).toBeLessThanOrEqual(ended + 20_000);
     expect(repo.cronRuns.get(dayOf(new Date()))!.summary).toMatchObject({ remainders: { retried: 1, still_missing: 1 } });
+  });
+
+  it("12-02 (audit 1.3): the withdrawal crank runs FIRST, before the Yield Manager steps and planting, on its own 90 s budget", async () => {
+    const { runWithdrawCrank } = await import("@/lib/withdraw-run");
+    order.length = 0;
+    vi.mocked(runWithdrawCrank).mockClear();
+    const wrapped = vi.mocked(runWithdrawCrank).getMockImplementation()!;
+    vi.mocked(runWithdrawCrank).mockImplementationOnce(async (a) => { order.push("crank"); return wrapped(a); });
+    const started = Date.now();
+    const res = await GET(new Request("http://x/api/cron/plant", { headers: { authorization: `Bearer ${SECRET}` } }));
+    expect(res.status).toBe(200);
+    expect(order[0]).toBe("crank");
+    expect(order.indexOf("crank")).toBeLessThan(order.indexOf("venues"));
+    const arg = vi.mocked(runWithdrawCrank).mock.calls.at(-1)![0];
+    expect(arg.deadlineMs! - started).toBeGreaterThanOrEqual(89_000);
+    expect(arg.deadlineMs! - started).toBeLessThanOrEqual(91_000);
   });
 
   it("runs the snapshot, the decision and the apply before planting, and reports them", async () => {
