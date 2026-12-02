@@ -84,6 +84,10 @@ export interface Repo {
    *  Two reconcilers that overlap (an hourly pass and the daily run) can then never both book one planting. */
   settleSentPlanting(id: string, status: "confirmed" | "failed"): Promise<boolean>;
   setPlantingShares(plantingId: string, p: { before: bigint | null; after: bigint; minted: bigint }): Promise<void>;
+  /** 12-02 (audit 1.2): as setPlantingShares, only while shares_minted is still NULL; true when this call wrote it (the repair's claim). */
+  setPlantingSharesIfUnset(plantingId: string, p: { before: bigint | null; after: bigint; minted: bigint }): Promise<boolean>;
+  /** 12-02 (audit 1.2): confirmed plantings at or after `since` whose booking never ran (shares_minted NULL), oldest first. */
+  listUnbookedConfirmed(since: Date): Promise<T.PlantingRow[]>;
   /** R141: the leg's amount becomes what landed, once read after confirmation. */
   setLegAmountOut(plantingId: string, asset: LiveAsset, amountOutRaw: bigint): Promise<void>;
   /**

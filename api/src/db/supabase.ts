@@ -412,6 +412,17 @@ export class SupabaseRepo implements Repo {
     if (error) throw new Error(error.message);
   }
 
+  async setPlantingSharesIfUnset(plantingId: string, s: { before: bigint | null; after: bigint; minted: bigint }) {
+    const { data, error } = await this.db.from("plantings").update({ shares_before: s.before === null ? null : s.before.toString(), shares_after: s.after.toString(), shares_minted: s.minted.toString() })
+      .eq("id", plantingId).is("shares_minted", null).select("id");
+    if (error) throw new Error(error.message);
+    return (data ?? []).length > 0;
+  }
+
+  async listUnbookedConfirmed(since: Date) {
+    return this.manyPaged(() => this.db.from("plantings").select().eq("status", "confirmed").is("shares_minted", null).gte("ts", since.toISOString()).order("ts").order("id"), plantingRow);
+  }
+
   /** One row at most: an exact answer at any table size (no row cap to fall under). */
   async hasPlanted(userPubkey: string) {
     const { data, error } = await this.db.from("plantings").select("id").eq("user_pubkey", userPubkey).in("status", ["sent", "confirmed"]).limit(1);

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { MemoryRepo } from "@/db/memory";
 import { SKR_ONLY } from "@/domain/coins";
-import { runPlanting, PRE_SEND_WAIT_S, PRE_BUILD_WAIT_S, BUILD_HEADROOM_S, type Chain } from "@/lib/plant-run";
+import { runPlanting, PRE_SEND_WAIT_S, PRE_BUILD_WAIT_S, BUILD_HEADROOM_S, REPAIR_FROM, type Chain } from "@/lib/plant-run";
 import { JupiterRateLimited } from "@/lib/jupiter";
 import type { VenueDayRow } from "@/db/types";
 import type { LeashConfig } from "@/lib/leash";
@@ -3048,5 +3048,44 @@ describe("rpc busy (an RPC 429 after retries, 11-24)", () => {
     const r = await runPlanting({ repo, now: NOW, only: "rescue", rescue: { wallets: ["W1", "W2"], since: NOW }, chain: fakeChain({ buildPlantingTx: async (a) => { built.push(String(a.delegator)); throw http429(); } }) });
     expect(built).toEqual(["W1"]);
     expect(r.skipped).toEqual([{ wallet: "W1", reason: "rpc busy" }]);
+  });
+});
+
+// 12-02 (app-wide audit 1.2): 9iW6's 11-25 planting was confirmed with NULL shares_minted after its share read threw; nothing retried
+// it and the stake reconcile skipped the user for good.
+describe("booking order and the daily repair of an unbooked confirmed planting (audit 1.2)", () => {
+  it("a share read that throws during booking writes NOTHING (no ledger bump, no shares): the row is left for the repair", async () => {
+    const repo = await seeded([83, 62, 70]);
+    let n = 0;
+    const r = await runPlanting({ repo, now: NOW, chain: fakeChain({ readShares: async () => { if (++n > 1) throw new Error("helius 429"); return 1_000_000_000n; } }) });
+    expect(r.skipped).toEqual([{ wallet: "W", reason: "send unknown" }]);
+    const p = [...repo.plantings.values()][0];
+    expect(p.status).toBe("confirmed");
+    expect(p.sharesMinted).toBeNull();
+    expect((await repo.getWallet("W"))!.ledgerCents.SKR ?? 0).toBe(0);   // before: bumped, then the read threw
+  });
+
+  it("the daily run repairs it once (shares from its legs at today's price, the ledger bumped once); hourly passes and old rows are left alone", async () => {
+    const repo = await seeded([83, 62, 70]);
+    const at = new Date(REPAIR_FROM.getTime() + 3_600_000);
+    const legs = [{ asset: "SKR" as const, venue: null, usdcInCents: 200, amountOutRaw: 1_146_000_000n, staked: true, feeAmountRaw: 0n, feeCents: 1, rateAtPlanting: null }];
+    const p = await repo.insertPlanting({ userPubkey: "U", walletPubkey: "W", signature: "S1", usdcPulledCents: 201, networkFeeCents: 1, status: "sent", aiLine: null, sharesBefore: 5_000_000_000n, ts: at }, legs);
+    await repo.settleSentPlanting(p.id, "confirmed");
+    const old = await repo.insertPlanting({ userPubkey: "U", walletPubkey: "W", signature: "S0", usdcPulledCents: 201, networkFeeCents: 1, status: "sent", aiLine: null, sharesBefore: 1n, ts: new Date(REPAIR_FROM.getTime() - 86_400_000) }, legs);
+    await repo.settleSentPlanting(old.id, "confirmed");
+    const later = new Date(at.getTime() + 86_400_000);
+    // the shares now include later plantings: the repair must not use after - before
+    const chain = fakeChain({ readShares: async () => 9_000_000_000n });
+    await runPlanting({ repo, now: later, chain, only: "first" });
+    expect(repo.plantings.get(p.id)!.sharesMinted).toBeNull();   // an hourly pass does not repair
+    await runPlanting({ repo, now: later, chain });
+    const fixed = repo.plantings.get(p.id)!;
+    expect(fixed.sharesMinted).toBe(1_000_000_000n);   // 1.146 SKR at 1.146 SKR/share
+    expect(fixed.sharesAfter).toBe(9_000_000_000n);
+    expect(repo.plantings.get(old.id)!.sharesMinted).toBeNull();   // before REPAIR_FROM: fixed by hand, never twice
+    const ledger = (await repo.getWallet("W"))!.ledgerCents.SKR ?? 0;
+    await runPlanting({ repo, now: new Date(later.getTime() + 86_400_000), chain });
+    expect((await repo.getWallet("W"))!.ledgerCents.SKR ?? 0).toBe(ledger);   // a second daily run books nothing again
+    expect(repo.plantings.get(p.id)!.sharesMinted).toBe(1_000_000_000n);
   });
 });

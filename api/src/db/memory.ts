@@ -344,6 +344,17 @@ export class MemoryRepo implements Repo {
     if (leg) leg.amountOutRaw = amountOutRaw;
   }
 
+  async setPlantingSharesIfUnset(plantingId: string, s: { before: bigint | null; after: bigint; minted: bigint }) {
+    const p = this.plantings.get(plantingId);
+    if (!p || p.sharesMinted !== null) return false;
+    await this.setPlantingShares(plantingId, s);
+    return true;
+  }
+
+  async listUnbookedConfirmed(since: Date) {
+    return [...this.plantings.values()].filter((p) => p.status === "confirmed" && p.sharesMinted === null && p.ts.getTime() >= since.getTime()).sort((a, b) => a.ts.getTime() - b.ts.getTime());
+  }
+
   async setPlantingShares(plantingId: string, s: { before: bigint | null; after: bigint; minted: bigint }) {
     const p = this.plantings.get(plantingId);
     if (!p) return;

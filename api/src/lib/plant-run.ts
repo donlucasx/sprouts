@@ -158,6 +158,7 @@ async function runPlantingIn(a: RunArgs, deadline: number): Promise<{ planted: P
   // rows older than RECONCILE_AFTER_MS are read, and settleSentPlanting makes an overlap with the daily run book a planting once.
   // 11-24: a rescue pass makes no resumes (the daily run did them).
   await reconcileSentPlantings(a);
+  if (a.only === undefined) await repairUnbooked(a);   // 12-02 (audit 1.2): the daily run only
   if (a.only !== "rescue") await resumePausedWallets(a);
 
   // Read once per run (T8 carry): the leash config, today's and yesterday's venue rows, the lending prices.
@@ -378,16 +379,54 @@ async function reconcileSentPlantings(a: { repo: Repo; now: Date; chain: Chain; 
   }
 }
 
+/** 12-02 (audit 1.2): the first day the repair may book. bookConfirmed's old order bumped the ledger BEFORE the share read, so an
+ *  older NULL row (9iW6, 11-25, fixed by hand) already has its ledger bump: repairing it would bump it twice. */
+export const REPAIR_FROM = new Date("2026-12-03T00:00:00Z");
+/** Only rows this old: a planting confirmed a moment ago may still be inside its own run's booking. */
+const REPAIR_AFTER_MS = 30 * 60_000;
+
+/**
+ * 12-02 (audit 1.2): a confirmed planting whose booking read failed (shares_minted NULL, nothing written) is booked here, once a day:
+ * shares from its legs, then the ledger and the landed amounts. A read that fails again leaves it for tomorrow; a row booked by
+ * another pass meanwhile is skipped by the guarded write. Errors are per row and never stop the run.
+ */
+async function repairUnbooked(a: RunArgs): Promise<void> {
+  let rows: PlantingRow[];
+  try {
+    rows = (await a.repo.listUnbookedConfirmed(REPAIR_FROM)).filter((p) => a.now.getTime() - p.ts.getTime() >= REPAIR_AFTER_MS);
+  } catch (e) {
+    console.error(`unbooked plantings not listed (${message(e)}); tried again tomorrow`);
+    return;
+  }
+  for (const p of rows) {
+    try {
+      await bookConfirmed(a.repo, a.chain, p, null, { repair: true });
+      console.error(`planting ${p.id} for ${p.walletPubkey}: its booking was repaired`);
+    } catch (e) {
+      console.error(`planting ${p.id} for ${p.walletPubkey}: booking repair failed (${message(e)}); tried again tomorrow`);
+    }
+  }
+}
+
 /** The one place a planting becomes confirmed: status, the ledger from the recorded legs, the shares it minted [A16], then what each leg landed [R141]. */
-async function bookConfirmed(repo: Repo, chain: Chain, p: PlantingRow, outBefore: bigint | null = null) {
+async function bookConfirmed(repo: Repo, chain: Chain, p: PlantingRow, outBefore: bigint | null = null, opts: { repair?: boolean } = {}) {
   // 11-30: the caller has already moved the row to `confirmed` with settleSentPlanting (the one conditional write; no second one here).
+  // 12-02 (app-wide audit 1.2, Kimi scope): the chain reads come FIRST, before any write. Before, the ledger was bumped and then the
+  // share read threw (a Helius 429), leaving a confirmed row with NULL shares_minted that nothing retried (9iW6, 11-25): the stake
+  // reconcile and Plant my SKR skipped that user for good. Now a failed read writes nothing, and repairUnbooked finishes it. The
+  // shares are written (guarded on a repair) before the ledger bumps, so a repair can never bump the ledger twice.
   let legs: PlantingLegRow[] | null = null;
   try {
     legs = await repo.plantingLegs(p.id);
-    for (const leg of legs) await repo.bumpLedger(p.walletPubkey, leg.asset as LiveAsset, leg.usdcInCents);
     const after = await chain.readShares(p.userPubkey);
-    const minted = p.sharesBefore === null ? await estimateMinted(chain, legs) : after - p.sharesBefore;
-    await repo.setPlantingShares(p.id, { before: p.sharesBefore, after, minted });
+    // A repair runs hours later: `after` holds later plantings too, so what this one minted comes from its own legs.
+    const minted = p.sharesBefore === null || opts.repair ? await estimateMinted(chain, legs) : after - p.sharesBefore;
+    if (opts.repair) {
+      if (!(await repo.setPlantingSharesIfUnset(p.id, { before: p.sharesBefore, after, minted }))) return;   // booked meanwhile
+    } else {
+      await repo.setPlantingShares(p.id, { before: p.sharesBefore, after, minted });
+    }
+    for (const leg of legs) await repo.bumpLedger(p.walletPubkey, leg.asset as LiveAsset, leg.usdcInCents);
     await recordLanded(repo, chain, p, legs, minted, outBefore);
   } finally {
     // Review M9: the row is `confirmed` now, so the reconciler never books it again: the carry it drew stays debited, and its
