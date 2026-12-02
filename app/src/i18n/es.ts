@@ -470,7 +470,7 @@ export const es: Partial<Record<Key, string>> = {
   "withdraw.available": "Disponible: {amount}",
   "withdraw.max": "Máx.",
   "withdraw.amountIn": "Monto en {coin}",
-  "withdraw.48h": "Llega a tu billetera 48 horas después de que firmes.",
+  "withdraw.48h": "Llega a tu billetera de 2 a 3 días después de firmar.",
   "withdraw.continue": "Continuar",
   "withdraw.changeAmount": "Cambiar monto",
   "withdraw.enterAmount": "Escribe un monto en {coin}.",

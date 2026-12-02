@@ -491,7 +491,7 @@ export const en = {
   "withdraw.available": "Available: {amount}",
   "withdraw.max": "Max",
   "withdraw.amountIn": "Amount in {coin}",
-  "withdraw.48h": "It arrives in your wallet 48 hours after you sign.",
+  "withdraw.48h": "It arrives in your wallet 2 to 3 days after you sign.",   // 12-02 ruling (audit 1.3): the 48 h unlock, then the next daily run
   "withdraw.continue": "Continue",
   "withdraw.changeAmount": "Change amount",
   "withdraw.enterAmount": "Enter an amount in {coin}.",
