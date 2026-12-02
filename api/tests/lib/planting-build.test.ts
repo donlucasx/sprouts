@@ -99,7 +99,7 @@ vi.mock("@/lib/leash", async (orig) => {
   };
 });
 
-import { buildPlantingTx, simulatePlanting, tokenAmountOf, leashSwapSlippageBps, MEASURE_ALT, POST_SWAP_HEADROOM_S, PRICE_REPOSTS, postedPriceTooOldAfterSwap } from "@/lib/planting";
+import { buildPlantingTx, simulatePlanting, tokenAmountOf, leashSwapSlippageBps, coinSwapSlippageBps, MEASURE_ALT, POST_SWAP_HEADROOM_S, PRICE_REPOSTS, postedPriceTooOldAfterSwap } from "@/lib/planting";
 import { sproutsAltAddresses } from "@/lib/alt";
 import { getQuote, getSwapInstructions } from "@/lib/jupiter";
 import { klendMinOut } from "@/lib/venues/klend";
@@ -163,12 +163,13 @@ describe("buildPlantingTx: one v0 tx, one pull/settle pair (contracts 3.2)", () 
     expect(getQuote).toHaveBeenCalledTimes(1);
     expect(b.leashMinOutRaw).toBe(13_705_000n);
     expect(b.minOutRaw).toBe(13_705_000n);
-    // A route at 13_700_000: 100 bps (13_563_000) would be under the floor, so it re-quotes at roomBps 38 -> 13_700_000 x 9_962 / 10_000 = 13_647_940.
+    // A route at 13_700_000: 100 bps (13_563_000) would be under the floor, so it re-quotes. 12-02 (Fix C): aimed 2 bp above the floor,
+    // ceil(13_646_678 x 1.0002) = 13_649_408, roomBps 36 (was 38 at the floor) -> 13_700_000 x 9_964 / 10_000 = 13_650_680.
     QUOTES.he1iusmfkpAdwvxLNGV8Y1iSbj4rUy6yMhEA3fotn9A = ["13700000", "13563000"];
     vi.mocked(getQuote).mockClear();
     const tight = await buildPlantingTx({ ...base, asset: "hSOL", venue: null, leashed: true });
-    expect(vi.mocked(getQuote).mock.calls[1][0]).toMatchObject({ slippageBps: 38, platformFeeBps: 50 });
-    expect(tight.leashMinOutRaw).toBe(13_647_940n);
+    expect(vi.mocked(getQuote).mock.calls[1][0]).toMatchObject({ slippageBps: 36, platformFeeBps: 50 });
+    expect(tight.leashMinOutRaw).toBe(13_650_680n);
     // The route itself under the floor: skip, no second quote.
     QUOTES.he1iusmfkpAdwvxLNGV8Y1iSbj4rUy6yMhEA3fotn9A = ["13646000", "13510000"];
     vi.mocked(getQuote).mockClear();
@@ -236,10 +237,33 @@ describe("buildPlantingTx: one v0 tx, one pull/settle pair (contracts 3.2)", () 
     QUOTES.cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij = ["3225", "3193"];
   });
 
+  it("12-02 (Fix C): the re-quote moved down under the floor but its own route clears it: the bps is taken from the re-quote, one final quote, planted", async () => {
+    const q = (out: string, min: string) => async (a: { outputMint: string }) => ({ inputMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", outputMint: a.outputMint, inAmount: "2000000", outAmount: out, otherAmountThreshold: min, priceImpactPct: "0", routePlan: [] }) as never;
+    // 1st 13_700_000 -> 36 bps; the re-quote reads 13_660_000 (min at 36 bps 13_610_824 < floor 13_646_678); from it: aim 13_649_408,
+    // roomBps 7 -> the final quote's minimum 13_660_000 x 9_993 / 10_000 = 13_650_438, above the floor.
+    vi.mocked(getQuote).mockClear();
+    vi.mocked(getQuote).mockImplementationOnce(q("13700000", "13563000")).mockImplementationOnce(q("13660000", "13610824")).mockImplementationOnce(q("13660000", "13650438"));
+    const b = await buildPlantingTx({ ...base, asset: "hSOL", venue: null, leashed: true });
+    expect(getQuote).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(getQuote).mock.calls[1][0]).toMatchObject({ slippageBps: 36 });
+    expect(vi.mocked(getQuote).mock.calls[2][0]).toMatchObject({ slippageBps: 7 });
+    expect(b.leashMinOutRaw).toBe(13_650_438n);
+    // Bounded: the final quote still under the floor skips, never a fourth quote.
+    vi.mocked(getQuote).mockClear();
+    vi.mocked(getQuote).mockImplementationOnce(q("13700000", "13563000")).mockImplementationOnce(q("13660000", "13610824")).mockImplementationOnce(q("13655000", "13645441"));
+    await expect(buildPlantingTx({ ...base, asset: "hSOL", venue: null, leashed: true })).rejects.toThrow(/route under floor \(minimum 13645441 < floor 13646678 after re-quote at 7 bps\)/);
+    expect(getQuote).toHaveBeenCalledTimes(3);
+    // A re-quote whose route is itself under the floor: no final quote, it skips.
+    vi.mocked(getQuote).mockClear();
+    vi.mocked(getQuote).mockImplementationOnce(q("13700000", "13563000")).mockImplementationOnce(q("13640000", "13590896"));
+    await expect(buildPlantingTx({ ...base, asset: "hSOL", venue: null, leashed: true })).rejects.toThrow(/after re-quote at 36 bps/);
+    expect(getQuote).toHaveBeenCalledTimes(2);
+  });
+
   it("ruling A: a re-quote whose minimum still lands under the floor (the route moved) skips; an unleashed coin leg keeps one quote at 100 bps", async () => {
     vi.mocked(getQuote).mockImplementationOnce(async (a) => ({ inputMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", outputMint: a.outputMint, inAmount: "2000000", outAmount: "13700000", otherAmountThreshold: "13563000", priceImpactPct: "0", routePlan: [] }) as never)
       .mockImplementationOnce(async (a) => ({ inputMint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", outputMint: a.outputMint, inAmount: "2000000", outAmount: "13700000", otherAmountThreshold: "13506000", priceImpactPct: "0", routePlan: [] }) as never);
-    await expect(buildPlantingTx({ ...base, asset: "hSOL", venue: null, leashed: true })).rejects.toThrow(/route under floor \(minimum 13506000 < floor 13646678 after re-quote at 38 bps\)/);
+    await expect(buildPlantingTx({ ...base, asset: "hSOL", venue: null, leashed: true })).rejects.toThrow(/route under floor \(minimum 13506000 < floor 13646678 after re-quote at 36 bps\)/);
     vi.mocked(getQuote).mockClear();
     const u = await buildPlantingTx({ ...base, asset: "hSOL", venue: null, leashed: false });
     expect(getQuote).toHaveBeenCalledTimes(1);
@@ -611,6 +635,15 @@ describe("Task 11 fix round 1 at the builder (review I1; leash e823503 feed pins
     const { priceSourceFor } = await import("@/lib/leash");
     vi.mocked(priceSourceFor).mockResolvedValueOnce({ kind: "sponsored", account: address(BTC) });   // a sponsored source on the wrong account
     await expect(buildPlantingTx({ ...base, asset: "hSOL", venue: null, leashed: true })).rejects.toThrow(/not the pinned/);
+  });
+});
+
+describe("coinSwapSlippageBps (12-02, Fix C)", () => {
+  it("aims 2 bp above the floor; falls back to the floor exactly when the margin does not fit; null under the floor; capped at 100", () => {
+    expect(coinSwapSlippageBps(13_700_000n, 13_646_678n)).toBe(36);
+    expect(coinSwapSlippageBps(13_649_000n, 13_646_678n)).toBe(leashSwapSlippageBps(13_649_000n, 13_646_678n));   // under the aim: floor-exact
+    expect(coinSwapSlippageBps(13_646_000n, 13_646_678n)).toBeNull();
+    expect(coinSwapSlippageBps(20_000_000n, 13_646_678n)).toBe(100);
   });
 });
 
@@ -1130,11 +1163,12 @@ describe("Task 15b: the 0.5% SOL lending fee and the adaptive swap", () => {
     }
   });
 
-  it("review fix 1: hSOL keeps today's slippage exactly (aimed at its floor, no margin): the re-quote bps equals leashSwapSlippageBps for the same quote", async () => {
+  it("12-02 (Fix C, replaces review fix 1's 'no margin' for coin legs): hSOL aims 2 bp above its floor: the re-quote bps is coinSwapSlippageBps", async () => {
     QUOTES.he1iusmfkpAdwvxLNGV8Y1iSbj4rUy6yMhEA3fotn9A = ["13700000", "13563000"];
     const b = await buildPlantingTx({ ...base, asset: "hSOL", venue: null, leashed: true });
-    expect(quoteCall(1).slippageBps).toBe(leashSwapSlippageBps(13_700_000n, b.leashFloorRaw!));
-    expect(quoteCall(1).slippageBps).toBe(38);   // as in the Task 12 test, byte for byte
+    expect(quoteCall(1).slippageBps).toBe(coinSwapSlippageBps(13_700_000n, b.leashFloorRaw!));
+    expect(quoteCall(1).slippageBps).toBe(36);
+    expect(leashSwapSlippageBps(13_700_000n, b.leashFloorRaw!)).toBe(38);   // the floor-exact bps it used to take
     QUOTES.he1iusmfkpAdwvxLNGV8Y1iSbj4rUy6yMhEA3fotn9A = ["13843000", "13705000"];
   });
 

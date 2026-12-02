@@ -141,6 +141,18 @@ export function solLendSwapSlippageBps(expectedRaw: bigint, swapFloor: bigint): 
   return leashSwapSlippageBps(expectedRaw, aim) ?? leashSwapSlippageBps(expectedRaw, swapFloor);
 }
 
+/**
+ * 12-02 (Kimi discord-fixes scope 2, Fix C, his "go"): coin legs (SKR, stORE, hSOL, cbBTC) aim COIN_AIM_MARGIN_BPS above their floor
+ * too, like SOL lending. From 11-30 the leash's "route under floor" skips went from 0-2 a day to 12-17 (23 wallets, almost all SKR),
+ * missing by a median 0.005%: the slippage came from the first quote, the minimum from the re-quote a moment later. Same fallback:
+ * a route that cannot fit the margin aims at the floor exactly; null only when the route is under the floor itself.
+ */
+export const COIN_AIM_MARGIN_BPS = 2n;
+export function coinSwapSlippageBps(expectedRaw: bigint, floorRaw: bigint): number | null {
+  const aim = (floorRaw * (10_000n + COIN_AIM_MARGIN_BPS) + 9_999n) / 10_000n;   // ceil, inline
+  return leashSwapSlippageBps(expectedRaw, aim) ?? leashSwapSlippageBps(expectedRaw, floorRaw);
+}
+
 /** The placeholder lookup-table address `measureAlt` compresses against (not on chain; never sent). */
 export const MEASURE_ALT = address("SproutsA1tMeasure11111111111111111111111111");
 /**
@@ -358,12 +370,22 @@ async function composePlanting(a: PlantingInput, posted: { reclaim: Instruction[
       // the floor skips; when 100 bps would land under the floor, re-quote at the tighter slippage (Jupiter's swap enforces the quote's
       // own slippageBps, so a re-quote is the documented way; no instruction bytes are edited). Never looser than 100 bps.
       if (swapFloor !== null) {
-        const bps = a.asset === "SOL_LEND" ? solLendSwapSlippageBps(BigInt(quote.outAmount), swapFloor) : leashSwapSlippageBps(BigInt(quote.outAmount), swapFloor);
+        const slip = (out: string) => (a.asset === "SOL_LEND" ? solLendSwapSlippageBps : coinSwapSlippageBps)(BigInt(out), swapFloor);
+        let bps = slip(quote.outAmount);
         if (bps === null) throw new Error(`${a.asset}: route under floor (route ${quote.outAmount} < floor ${swapFloor}); the leg skips today`);
-        if (bps !== SWAP_SLIPPAGE_BPS) {
-          quote = await getQuote({ ...quoteArgs, slippageBps: bps });
+        const requote = async (at: number) => {
+          quote = await getQuote({ ...quoteArgs, slippageBps: at });
           checkQuoteMints(quote, { inputMint: USDC_MINT, outputMint: coin.mint });
           checkInput(quote);
+        };
+        if (bps !== SWAP_SLIPPAGE_BPS) {
+          await requote(bps);
+          // 12-02 (Fix C): the re-quote moved and its minimum fell under the floor, but its own route still clears it: the slippage is
+          // taken from the re-quote, and one final quote (bounded: one extra Jupiter call per leg). Still under: the leg skips.
+          if (BigInt(quote.otherAmountThreshold) < swapFloor) {
+            const again = slip(quote.outAmount);
+            if (again !== null && again !== bps) { bps = again; await requote(bps); }
+          }
         }
         if (BigInt(quote.otherAmountThreshold) < swapFloor) throw new Error(`${a.asset}: route under floor (minimum ${quote.otherAmountThreshold} < floor ${swapFloor} after re-quote at ${bps} bps); the leg skips today`);
       }

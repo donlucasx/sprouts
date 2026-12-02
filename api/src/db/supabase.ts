@@ -14,6 +14,9 @@ const UNIQUE_VIOLATION = "23505";
 /** PostgREST's default max rows per request (Supabase); manyPaged reads past it. */
 const PAGE_ROWS = 1000;
 
+/** Signatures per claim request (12-02): ~9 KB of URL, well under where PostgREST started refusing (~200). */
+export const CLAIM_CHUNK = 100;
+
 export class SupabaseRepo implements Repo {
   private db: SupabaseClient;
 
@@ -290,11 +293,27 @@ export class SupabaseRepo implements Repo {
   }
 
   /** One conditional UPDATE: only swaps nobody has claimed; the returned rows say how many this planting got. */
+  /**
+   * 12-02 (Kimi discord-fixes scope, Fix A): in chunks of CLAIM_CHUNK. The signatures go in the request URL, and PostgREST refused a
+   * long one (probe 12-02: 150 ok, 200 "fetch failed", 300 400 Bad Request, 915 414): 9qtj (915 unplanted, mostly 0-cent round-ups)
+   * and jporta (1004) failed every planting after the row was written. Each chunk is the same conditional update (planting_id is
+   * null); the caller compares the summed count with what it asked for and on a mismatch releases by planting id, which frees every
+   * chunk. A chunk that throws frees what this call claimed, then rethrows: no half-claim survives an error.
+   */
   async claimSwaps(signatures: string[], plantingId: string) {
     if (!signatures.length) return 0;
-    const { data, error } = await this.db.from("swaps").update({ planting_id: plantingId }).in("signature", signatures).is("planting_id", null).select("signature");
-    if (error) throw new Error(error.message);
-    return (data ?? []).length;
+    let claimed = 0;
+    try {
+      for (let i = 0; i < signatures.length; i += CLAIM_CHUNK) {
+        const { data, error } = await this.db.from("swaps").update({ planting_id: plantingId }).in("signature", signatures.slice(i, i + CLAIM_CHUNK)).is("planting_id", null).select("signature");
+        if (error) throw new Error(error.message);
+        claimed += (data ?? []).length;
+      }
+    } catch (e) {
+      if (claimed > 0) await this.releaseSwaps(plantingId).catch((r) => console.error(`claimSwaps: release after a failed chunk failed: ${r instanceof Error ? r.message : String(r)}`));
+      throw e;
+    }
+    return claimed;
   }
 
   async releaseSwaps(plantingId: string) {

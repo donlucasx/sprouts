@@ -23,11 +23,25 @@ function deps(statuses: ({ err: unknown; confirmationStatus: string | null } | n
 }
 
 describe("sendAndConfirmByPolling", () => {
-  it("sends once and returns when the status reads confirmed", async () => {
+  it("re-sends while unseen, stops once seen, and returns when the status reads confirmed", async () => {
     const { d, calls } = deps([null, { err: null, confirmationStatus: "processed" }, { err: null, confirmationStatus: "confirmed" }]);
     await expect(sendAndConfirmByPolling(await tx(), d)).resolves.toBeTypeOf("string");
-    expect(calls.send).toBe(1);
+    expect(calls.send).toBe(2);   // the send + one rebroadcast after the unseen poll; none once it is processed
     expect(calls.status).toBe(3);
+  });
+  it("12-02: every re-send is the same wire, flagged rebroadcast; the first send is not", async () => {
+    const sent: { wire: string; opts?: { rebroadcast: boolean } }[] = [];
+    const { d } = deps([null, null, { err: null, confirmationStatus: "confirmed" }], [], { send: async (wire, opts) => { sent.push({ wire, opts }); } });
+    await sendAndConfirmByPolling(await tx(), d);
+    expect(sent.length).toBe(3);
+    expect(sent[0].opts).toBeUndefined();
+    expect(sent.slice(1).every((s) => s.opts?.rebroadcast === true && s.wire === sent[0].wire)).toBe(true);
+  });
+  it("12-02: a refused re-send is logged, never thrown; the confirm goes on", async () => {
+    let n = 0;
+    const { d } = deps([null, null, { err: null, confirmationStatus: "confirmed" }], [], { send: async (_w, opts) => { n++; if (opts?.rebroadcast) throw new Error("Blockhash not found"); } });
+    await expect(sendAndConfirmByPolling(await tx(), d)).resolves.toBeTypeOf("string");
+    expect(n).toBe(3);
   });
   it("a refused preflight throws from the send, unchanged, and polls nothing", async () => {
     const pre = Object.assign(new Error("Solana error #-32002"), { context: { __code: -32002 } });
