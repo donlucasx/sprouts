@@ -12,7 +12,7 @@ vi.mock("@/lib/rpc", () => ({ rpc: () => ({
 
 import {
   ATA_RENT_LAMPORTS, SETUP_MAX, TOPUP_SETUP_MAX, SETUP_SOL_MARGIN, SETUP_MINTS, SETUP_MINTS_BY_ASSET, SetupRefused,
-  fitSetup, missingSetupMints, setupCreates, setupOrder, takeSetupPrefix, wireBytes,
+  existingSetupMints, fitSetup, missingSetupMints, setupCreates, setupOrder, takeSetupPrefix, wireBytes,
 } from "@/lib/user-setup";
 import { buildUserTransaction } from "@/lib/user-tx";
 import { buildApproveOnceIxs, buildRevokeDelegationIx, delegationPda } from "@/lib/subscriptions";
@@ -103,6 +103,21 @@ describe("setupOrder / missingSetupMints (switched on = plantingTarget(rules, []
     chain.existing.add(await ataOf(USER, HSOL));
     expect(await missingSetupMints(USER, ALL_ON)).toEqual([KUSDC, STORE, CBBTC, KSOL, FSOL]);
     expect(chain.reads).toBe(1);
+  });
+});
+
+describe("existingSetupMints (12-02, rent C: the planting run's availability gate)", () => {
+  it("one getMultipleAccounts over all 7 setup accounts, whatever is switched on; answers the mints whose account exists", async () => {
+    chain.existing.add(await ataOf(USER, HSOL));
+    chain.existing.add(await ataOf(USER, FUSDC));
+    chain.existing.add(await ataOf(OTHER, STORE));   // another wallet's account is not this user's
+    expect(await existingSetupMints(USER)).toEqual(new Set([HSOL, FUSDC]));
+    expect(chain.reads).toBe(1);
+  });
+
+  it("SKR stays out of the setup mints (owner ruling 12-02: the user's SKR account is created by their own withdraw, not by a setup)", () => {
+    expect(SETUP_MINTS).not.toContain(SKR);
+    expect(SETUP_MINTS.length).toBe(7);
   });
 });
 

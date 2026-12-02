@@ -28,8 +28,7 @@ import { SKR_MINT, STORE_MINT } from "@/lib/constants";
 import { STOP_DEFAULTS } from "@/domain/split";
 import { dayOf } from "@/domain/day";
 import { pauseCauseOf, PAUSE_EVENT_KINDS } from "@/domain/pause-cause";
-import { NETWORK_FEE_CENTS, openingTarget, SplitUnder100Error } from "@/lib/plant-run";
-import { coinOpening, type Opening } from "@/domain/opening";
+import { NETWORK_FEE_CENTS, plantingTarget, SplitUnder100Error } from "@/lib/plant-run";
 import { plantThresholdFor } from "@/domain/threshold";
 import { reminderFor } from "@/domain/reminders";
 import { CURRENT_MESSAGE } from "@/domain/messages";
@@ -95,17 +94,18 @@ async function answer(request: Request) {
   const storeEarnedRaw = holdings.find((h) => h.asset === "stORE")?.earnedUnderlyingRaw ?? 0n;
 
   const ledgerWallet = wallets.find((w) => w.status === "active") ?? wallets[0];
-  // Season 11-23 (slow opening): the run's own target with nothing disabled, counted over every wallet (a revoked one too); the
-  // coins that wait to join the garden, and the next coin read from what the user may plant now. A broken or empty target reads
-  // as the saved allocation (and nothing waits), as before.
-  let opened: { target: Split | null; opening: Opening | null } = { target: null, opening: null };
+  // The run's own target with nothing disabled; the next coin is read from it. A broken or empty target reads as the saved allocation.
+  // 12-02 (rent C, owner ruling): slow opening is retired, so nothing waits to join the garden. `opening` keeps its shape for 0.1.12
+  // apps (their joinsLine shows no line for an empty `waiting`); plantedCents is every wallet's ledger total, as before.
+  let nextTarget: Split | null = null;
   try {
-    opened = openingTarget(rulesRowToRules(rules), [], wallets.map((w) => w.ledgerCents));
+    nextTarget = plantingTarget(rulesRowToRules(rules), []);
   } catch (e) {
     if (!(e instanceof SplitUnder100Error)) throw e;
   }
-  const nextTarget = opened.target ?? rules.allocation;
-  const opening = { plantedCents: (opened.opening ?? coinOpening(wallets.map((w) => w.ledgerCents), rules.allocation)).plantedCents, waiting: opened.opening?.waiting ?? [] };
+  nextTarget ??= rules.allocation;
+  const plantedCents = wallets.reduce((sum, w) => sum + Object.values(w.ledgerCents).reduce<number>((s, v) => s + (Number.isFinite(v) ? (v as number) : 0), 0), 0);
+  const opening = { plantedCents, waiting: [] as { asset: string; afterCents: number }[] };
   // R2-N1 (11-15): an empty target (every coin off) reads as its largest share, never null on the wire.
   const nextAsset = pickAsset(ledgerWallet?.ledgerCents ?? {}, nextTarget) ?? ASSETS.reduce((b, c) => (rules.allocation[c] > rules.allocation[b] ? c : b));
   // Contracts 5.2: legsEnabled is null for a user with no leashed wallet; [] when the leash config cannot be read (nothing is enabled we can show).

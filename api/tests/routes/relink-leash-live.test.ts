@@ -52,7 +52,7 @@ const plantChain = (): Chain => ({
   simulatePlanting: async (b) => ({ ok: true, err: null, logs: [], units: 1, delivery: { pre: 1_000n, post: 1_000n + b.minOutRaw }, watched: Object.fromEntries((b.watched ?? []).map((x) => [x, { pre: 5_000n, post: 5_000n }])) }),
   sendPlanting: async () => {}, signatureStatus: async () => "pending", readShares: async () => 1_000_000_000n, sharePrice: async () => 1_146_000_000n,
   assetBalanceRaw: async () => 0n, pullerSkrChangeRaw: async () => 0n, readLeashConfig: async () => leashCfg(), lendingPositions: async () => [], pullerCarryChangeRaw: async () => 0n,
-  cleanup: async () => {}, priceFresh: async () => {},
+  cleanup: async () => {}, priceFresh: async () => {}, setupAccounts: async () => new Set<string>(),   // 12-02 (rent C): SKR needs none
 } as Chain);
 
 describe("relink.needed x LEASH_LIVE x plant-run, across relink/confirm", () => {

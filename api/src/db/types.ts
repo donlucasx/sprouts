@@ -146,6 +146,7 @@ export type EventKind =
   | "leg_fallback"
   | "venue_fallback"   // R439: a lending leg retried on its other venue
   | "leg_skipped"
+  | "asset_account_missing"   // 12-02 (rent C, owner ruling): a switched-on asset waits for the user's own account (detail: { assets, day, key }, once per wallet/day), or the SKR crank waits for the user's SKR account (detail: { stage: "withdraw", assets: ["SKR"], withdrawal, day, key }, once per user/day). No founder alert
   | "coin_no_data"
   | "lend_withdrawn"
   | "move_proposed"

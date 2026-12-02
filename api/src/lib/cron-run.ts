@@ -8,6 +8,7 @@ import { buildPlantingTx, simulatePlanting, sendPlanting, signatureStatus, pulle
 import { readLeashConfig, priceSourceFor, type LeashLegByte } from "./leash";
 import { readPosition, sharePrice } from "./staking";
 import { assetBalanceRaw, receiptBalanceRaw, readLendingPositions } from "./holdings";
+import { existingSetupMints } from "./user-setup";
 import type { LendAsset } from "@/domain/coins";
 import { USDC_MINT, WSOL_MINT } from "./constants";
 
@@ -49,6 +50,8 @@ export function realPlantingChain(): Chain {
     // T8 carry: the run's one wait per feed (waitS 60) and the checks with no wait (before a build, before a send); leg 0 answers
     // "post" with PYTH_API_KEY (its posted price is judged in the build and again before the send), else throws (R324).
     priceFresh: async (leg, cfg, waitS) => { await priceSourceFor(leg as LeashLegByte, undefined, waitS, cfg); },
+    // 12-02 (rent C, owner ruling): the availability gate's one read of the user's setup accounts.
+    setupAccounts: (u) => existingSetupMints(address(u)),
   };
 }
 

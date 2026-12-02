@@ -5,6 +5,9 @@ import { runPlanting, PRE_SEND_WAIT_S, PRE_BUILD_WAIT_S, BUILD_HEADROOM_S, REPAI
 import { JupiterRateLimited } from "@/lib/jupiter";
 import type { VenueDayRow } from "@/db/types";
 import type { LeashConfig } from "@/lib/leash";
+import { SETUP_MINTS } from "@/lib/user-setup";
+import { COINS } from "@/domain/coins";
+import { KLEND, JLEND } from "@/lib/venues/addresses";
 
 const NOW = new Date("2026-09-29T14:00:00Z");
 const DELEGATION = { exists: true, amountPerPeriodRaw: 5_000_000n, pulledInPeriodRaw: 0n, periodStartTs: 0n, periodLengthS: 86_400n };
@@ -40,9 +43,13 @@ function fakeChain(over: Partial<Chain> = {}): Chain {
     pullerCarryChangeRaw: async () => 0n,
     cleanup: async () => {},
     priceFresh: async () => {},
+    // 12-02 (rent C): every setup account exists unless a test says otherwise.
+    setupAccounts: async () => new Set<string>(SETUP_MINTS),
     ...over,
   };
 }
+/** 12-02 (rent C): the user's setup accounts with these mints missing. */
+const accountsWithout = (...mints: string[]) => async () => new Set<string>(SETUP_MINTS.filter((m) => !mints.includes(m)));
 
 /** Today's (NOW) venue rows: both auto venues eligible, Kamino ahead on its 7-day average, plus the underlying prices. */
 async function seedVenues(repo: MemoryRepo, over: Partial<Record<"kamino_klend" | "jupiter_lend", Partial<VenueDayRow>>> = {}) {
@@ -2584,7 +2591,7 @@ describe("cap carry: round-ups past the daily cap wait for the next days (owner 
   });
 });
 
-import { plantingTarget, openingTarget, SplitUnder100Error } from "@/lib/plant-run";
+import { plantingTarget, SplitUnder100Error } from "@/lib/plant-run";
 import { rulesRowToRules } from "@/db/types";
 import { ASSETS } from "@/domain/coins";
 import type { Pins } from "@/domain/roundup";
@@ -2727,162 +2734,134 @@ describe("a coin switched off is never bought (11-15, coin flexibility Task 3)",
   });
 });
 
-describe("slow opening (season 11-23): one new coin per $5 a user has planted, across wallets", () => {
+describe("rent C (12-02, owner ruling): an asset whose account the user has not set up is unavailable, decided before the build", () => {
   type BuildArgs = Parameters<Chain["buildPlantingTx"]>[0];
   const recording = (builds: BuildArgs[], over: Partial<Chain> = {}) => { const base = fakeChain(over); return { ...base, buildPlantingTx: async (a: BuildArgs) => { builds.push(a); return base.buildPlantingTx(a); } } as Chain; };
   const split = (s: Partial<Record<(typeof ASSETS)[number], number>>) => ({ SKR: 0, stORE: 0, USDC_LEND: 0, SOL_LEND: 0, hSOL: 0, cbBTC: 0, ...s });
   const swap = (repo: MemoryRepo, sig: string, wallet: string, cents: number, at = NOW) =>
     repo.insertSwap({ signature: sig, walletPubkey: wallet, ts: new Date(at.getTime() - 3_600_000), inMint: "a", inAmount: 1, outMint: "b", outAmount: 1, usdSizeCents: 100, class: "major", roundupCents: cents });
+  const missingEvents = (repo: MemoryRepo) => repo.events.filter((e) => e.kind === "asset_account_missing");
 
-  it("a new user, SKR 50 / hSOL 50, two daily runs of $1: both SKR; at $5 planted hSOL opens", async () => {
-    const repo = await seeded([100]);
-    await repo.saveRules("U", { managed: false, pins: { stORE: 0 }, plantThresholdCents: 100, allocation: split({ SKR: 50, hSOL: 50 }) });
-    const builds: BuildArgs[] = [];
-    await runPlanting({ repo, now: NOW, chain: recording(builds) });
-    const day2 = new Date(NOW.getTime() + 86_400_000);
-    await swap(repo, "d2", "W", 100, day2);
-    await runPlanting({ repo, now: day2, chain: recording(builds) });
-    expect(builds.map((b) => b.asset)).toEqual(["SKR", "SKR"]);
-    expect((await repo.getWallet("W"))?.ledgerCents).toEqual({ SKR: 200 });
-    await repo.bumpLedger("W", "SKR", 300);   // $5 planted
-    const day3 = new Date(NOW.getTime() + 2 * 86_400_000);
-    await swap(repo, "d3", "W", 100, day3);
-    await runPlanting({ repo, now: day3, chain: recording(builds) });
-    expect(builds.map((b) => b.asset)).toEqual(["SKR", "SKR", "hSOL"]);
-  });
-
-  it("a two-wallet new user opens one coin in one run (the first send is unconfirmed: the run remembers it)", async () => {
-    const repo = await seeded([100]);
-    await repo.addWallet({ pubkey: "W2", userPubkey: "U", delegationPda: "D2", dailyCapCents: 500 });
-    await swap(repo, "w2", "W2", 100);
-    await repo.saveRules("U", { managed: false, pins: { stORE: 0 }, plantThresholdCents: 100, allocation: split({ SKR: 50, hSOL: 50 }) });
-    const builds: BuildArgs[] = [];
-    const r = await runPlanting({ repo, now: NOW, chain: recording(builds, { sendPlanting: async () => { throw new Error("timeout"); } }) });
-    expect(r.skipped.map((x) => x.reason)).toEqual(["send unknown", "send unknown"]);
-    expect(builds.map((b) => b.asset)).toEqual(["SKR", "SKR"]);
-  });
-
-  it("multi-wallet with history: W1 holds SKR $3, the new W2 plants SKR (hSOL waits for the user's $5)", async () => {
-    const repo = await seeded([100]);
-    await repo.bumpLedger("W", "SKR", 300);
-    await repo.saveRules("U", { managed: false, pins: { stORE: 0 }, allocation: split({ SKR: 50, hSOL: 50 }) });
-    await repo.addWallet({ pubkey: "W2", userPubkey: "U", delegationPda: "D2", dailyCapCents: 500 });
-    await repo.setWalletStatus("W", "paused");   // only W2 plants
-    await swap(repo, "w2", "W2", 100);
-    const builds: BuildArgs[] = [];
-    await runPlanting({ repo, now: NOW, chain: recording(builds) });
-    expect(builds.map((b) => [b.delegator, b.asset])).toEqual([["W2", "SKR"]]);
-  });
-
-  it("a waiting SKR is never a fallback: the hSOL build fails, the leg is skipped, no SKR build", async () => {
+  it("a missing coin account: the asset is unavailable, its full share goes to SKR, no build of it (no quote burned)", async () => {
     const repo = await seeded([83, 62, 70], { planted: true });
-    await repo.bumpLedger("W", "hSOL", 100);
-    await repo.saveRules("U", { managed: false, pins: { stORE: 0 }, allocation: split({ hSOL: 50, SKR: 50 }) });
-    const builds: BuildArgs[] = [];
-    const base = fakeChain();
-    const r = await runPlanting({ repo, now: NOW, chain: fakeChain({ buildPlantingTx: async (a) => { builds.push(a); if (a.asset === "hSOL") throw new Error("Jupiter: no route"); return base.buildPlantingTx(a); } }) });
-    expect(builds.map((b) => b.asset)).toEqual(["hSOL"]);
-    expect(r.skipped).toEqual([{ wallet: "W", reason: "leg failed" }]);
-    expect(repo.events.map((e) => e.kind)).toContain("leg_skipped");
-    expect(repo.events.map((e) => e.kind)).not.toContain("leg_fallback");
-  });
-
-  it("review 1: no SKR fallback past the limit when nothing waits: hSOL $3 planted, its build fails, no SKR opens", async () => {
-    const repo = await seeded([83, 62, 70], { planted: true });
-    await repo.bumpLedger("W", "hSOL", 300);
-    await repo.saveRules("U", { managed: false, pins: { stORE: 0 }, allocation: split({ hSOL: 100 }) });
-    const builds: BuildArgs[] = [];
-    const base = fakeChain();
-    const r = await runPlanting({ repo, now: NOW, chain: fakeChain({ buildPlantingTx: async (a) => { builds.push(a); if (a.asset === "hSOL") throw new Error("Jupiter: no route"); return base.buildPlantingTx(a); } }) });
-    expect(builds.map((b) => b.asset)).toEqual(["hSOL"]);
-    expect(r.skipped).toEqual([{ wallet: "W", reason: "leg failed" }]);
-    expect(repo.events.map((e) => e.kind)).not.toContain("leg_fallback");
-  });
-
-  it("review 1: one wallet's unconfirmed SKR fallback uses the free slot; the user's second wallet in the same run opens no other coin", async () => {
-    const repo = await seeded([83, 62, 70], { planted: true });
-    await repo.bumpLedger("W", "hSOL", 500);   // $5 planted, hSOL open: one free slot (cbBTC may open)
-    await repo.saveRules("U", { managed: false, pins: { stORE: 0 }, allocation: split({ cbBTC: 60, hSOL: 40 }) });
-    await repo.addWallet({ pubkey: "W2", userPubkey: "U", delegationPda: "D2", dailyCapCents: 500 });
-    await swap(repo, "w2", "W2", 215);
-    const builds: BuildArgs[] = [];
-    const base = fakeChain();
-    const chain = fakeChain({
-      buildPlantingTx: async (a) => { builds.push(a); if (a.delegator === "W" && a.asset === "cbBTC") throw new Error("Jupiter: no route"); return base.buildPlantingTx(a); },
-      sendPlanting: async () => { throw new Error("timeout"); },   // unconfirmed: no ledger key until the next run
-    });
-    await runPlanting({ repo, now: NOW, chain });
-    expect(builds.filter((b) => b.delegator === "W").map((b) => b.asset)).toEqual(["cbBTC", "SKR"]);   // the fallback took the slot
-    expect(builds.filter((b) => b.delegator === "W2").map((b) => b.asset)).not.toContain("cbBTC");     // no third kind
-    expect(builds.filter((b) => b.delegator === "W2").length).toBe(1);
-  });
-
-  it("review 2: the user's wallets unreadable is a skip, never a build failure toward the outage stop", async () => {
-    const repo = await seeded([83, 62, 70], { planted: true });
-    vi.spyOn(repo, "listWalletsOf").mockRejectedValue(new Error("db down"));
-    const builds: BuildArgs[] = [];
-    const r = await runPlanting({ repo, now: NOW, chain: recording(builds) });
-    expect(builds).toEqual([]);
-    expect(r.skipped).toEqual([{ wallet: "W", reason: "wallets unreadable" }]);
-    expect(repo.events.map((e) => e.kind)).not.toContain("pull_failed");
-    expect(repo.plantings.size).toBe(1);   // only the past one
-    expect((await repo.unplantedSwaps("W")).length).toBe(3);
-  });
-
-  it("review 3a: stORE's 10% default on, a new SKR-only user under $5: SKR plants, stORE waits for $5, nothing else opens", async () => {
-    const repo = await seeded([100]);
-    await repo.saveRules("U", { plantThresholdCents: 100 });
-    const builds: BuildArgs[] = [];
-    for (let d = 0; d < 4; d++) {
-      const day = new Date(NOW.getTime() + d * 86_400_000);
-      if (d > 0) await swap(repo, `a${d}`, "W", 100, day);
-      await runPlanting({ repo, now: day, chain: recording(builds) });
-    }
-    expect(builds.map((b) => b.asset)).toEqual(["SKR", "SKR", "SKR", "SKR"]);
-    expect((await repo.getWallet("W"))?.ledgerCents).toEqual({ SKR: 400 });
-    const wallets = await repo.listWalletsOf("U");
-    expect(openingTarget({ ...rulesRowToRules(await repo.getRules("U")) }, [], wallets.map((w) => w.ledgerCents)).opening?.waiting).toEqual([{ asset: "stORE", afterCents: 500 }]);
-    await swap(repo, "a4", "W", 100, new Date(NOW.getTime() + 4 * 86_400_000));
-    await runPlanting({ repo, now: new Date(NOW.getTime() + 4 * 86_400_000), chain: recording(builds) });
-    await swap(repo, "a5", "W", 100, new Date(NOW.getTime() + 5 * 86_400_000));
-    await runPlanting({ repo, now: new Date(NOW.getTime() + 5 * 86_400_000), chain: recording(builds) });
-    expect(builds.map((b) => b.asset).slice(4)).toEqual(["SKR", "stORE"]);   // $5 planted after day 5's SKR: stORE opens
-  });
-
-  it("review 3b: a two-wallet user plants $3 + $2 across the wallets; the next run opens the waiting coin", async () => {
-    const repo = await seeded([300]);
-    await repo.addWallet({ pubkey: "W2", userPubkey: "U", delegationPda: "D2", dailyCapCents: 500 });
-    await swap(repo, "w2", "W2", 200);
+    await repo.bumpLedger("W", "SKR", 1_000);   // hSOL far below its 50: the picker would take hSOL
     await repo.saveRules("U", { managed: false, pins: { stORE: 0 }, allocation: split({ SKR: 50, hSOL: 50 }) });
     const builds: BuildArgs[] = [];
-    await runPlanting({ repo, now: NOW, chain: recording(builds) });
-    expect(builds.map((b) => [b.delegator, b.asset])).toEqual([["W", "SKR"], ["W2", "SKR"]]);
-    const day2 = new Date(NOW.getTime() + 86_400_000);
-    await swap(repo, "w2b", "W2", 200, day2);
-    await runPlanting({ repo, now: day2, chain: recording(builds) });
-    expect(builds.map((b) => b.asset)).toEqual(["SKR", "SKR", "hSOL"]);
-  });
-
-  it("switch off and on: with the only open coin off SKR opens (never stalled); switched back on, cbBTC plants again at once", async () => {
-    const repo = await seeded([83, 62, 70], { planted: true });
-    await repo.bumpLedger("W", "cbBTC", 300);
-    await repo.saveRules("U", { managed: false, pins: { stORE: 0, cbBTC: 0 }, allocation: split({ cbBTC: 50, SKR: 50 }) });
-    const builds: BuildArgs[] = [];
-    const r = await runPlanting({ repo, now: NOW, chain: recording(builds) });
+    // cbBTC (on, 0%) has no account either, else the water-fill would hand it the share (as for any disabled leg)
+    const r = await runPlanting({ repo, now: NOW, chain: recording(builds, { setupAccounts: accountsWithout(COINS.hSOL.mint, COINS.cbBTC.mint) }) });
     expect(builds.map((b) => b.asset)).toEqual(["SKR"]);
     expect(r.planted[0]?.asset).toBe("SKR");
+    expect(repo.events.map((e) => e.kind)).not.toContain("leg_fallback");
+    expect(missingEvents(repo).map((e) => e.detail)).toEqual([{ assets: ["hSOL"], day: "2026-09-29", key: "W:hSOL" }]);   // cbBTC is 0%: not reported
+  });
 
-    const repo2 = await seeded([83, 62, 70], { planted: true });
-    await repo2.bumpLedger("W", "cbBTC", 300);
-    await repo2.bumpLedger("W", "SKR", 100);   // planted $4, two kinds open
-    await repo2.saveRules("U", { managed: false, pins: { stORE: 0 }, allocation: split({ cbBTC: 50, SKR: 50 }) });
-    const builds2: BuildArgs[] = [];
-    await runPlanting({ repo: repo2, now: NOW, chain: recording(builds2) });
-    expect(builds2.map((b) => b.asset)).toEqual(["SKR"]);   // SKR furthest below (25% of 50)
-    await repo2.bumpLedger("W", "SKR", 1_000);
-    await swap(repo2, "again", "W", 300);
-    await runPlanting({ repo: repo2, now: new Date(NOW.getTime() + 86_400_000), chain: recording(builds2) });
-    expect(builds2.map((b) => b.asset)).toEqual(["SKR", "cbBTC"]);   // cbBTC open, a candidate again, now furthest below
+  it("positive control: the same user with the hSOL account plants hSOL", async () => {
+    const repo = await seeded([83, 62, 70], { planted: true });
+    await repo.bumpLedger("W", "SKR", 1_000);
+    await repo.saveRules("U", { managed: false, pins: { stORE: 0 }, allocation: split({ SKR: 50, hSOL: 50 }) });
+    const builds: BuildArgs[] = [];
+    await runPlanting({ repo, now: NOW, chain: recording(builds) });
+    expect(builds.map((b) => b.asset)).toEqual(["hSOL"]);
+    expect(missingEvents(repo)).toEqual([]);
+  });
+
+  it("SKR off and every switched-on asset's account missing: no planting, nothing pulled or claimed, the change waits", async () => {
+    const repo = await seeded([83, 62, 70], { planted: true });
+    await repo.saveRules("U", { managed: false, pins: { SKR: 0, stORE: 0 }, allocation: split({ hSOL: 60, cbBTC: 40 }) });
+    const builds: BuildArgs[] = [];
+    const r = await runPlanting({ repo, now: NOW, chain: recording(builds, { setupAccounts: async () => new Set<string>() }) });
+    expect(builds).toEqual([]);
+    expect(r.skipped).toEqual([{ wallet: "W", reason: "no leg enabled" }]);
+    expect((await repo.unplantedSwaps("W")).length).toBe(3);
+    expect(missingEvents(repo).map((e) => (e.detail as { assets: string[] }).assets)).toEqual([["hSOL", "cbBTC"]]);
+  });
+
+  it("SKR off, one coin missing: its share goes to the available coin (the target's own redistribution)", async () => {
+    const repo = await seeded([83, 62, 70], { planted: true });
+    await repo.saveRules("U", { managed: false, pins: { SKR: 0, stORE: 0 }, allocation: split({ hSOL: 60, cbBTC: 40 }) });
+    const builds: BuildArgs[] = [];
+    await runPlanting({ repo, now: NOW, chain: recording(builds, { setupAccounts: accountsWithout(COINS.hSOL.mint) }) });
+    expect(builds.map((b) => b.asset)).toEqual(["cbBTC"]);
+  });
+
+  it("a coin switched OFF with no account records nothing (only switched-on assets are reported)", async () => {
+    const repo = await seeded([83, 62, 70], { planted: true });
+    await repo.saveRules("U", { managed: false, pins: { stORE: 0, hSOL: 0 }, allocation: split({ SKR: 100 }) });
+    await runPlanting({ repo, now: NOW, chain: fakeChain({ setupAccounts: accountsWithout(COINS.hSOL.mint, COINS.stORE.mint) }) });
+    expect(missingEvents(repo)).toEqual([]);
+  });
+
+  it("asset_account_missing is recorded at most once per wallet per day (a second run that day writes none; the next day one more)", async () => {
+    const repo = await seeded([83, 62, 70], { planted: true });
+    await repo.saveRules("U", { managed: false, pins: { stORE: 0 }, allocation: split({ SKR: 50, hSOL: 50 }) });
+    const chain = fakeChain({ setupAccounts: accountsWithout(COINS.hSOL.mint) });
+    await runPlanting({ repo, now: NOW, chain });
+    await swap(repo, "again", "W", 300);
+    await runPlanting({ repo, now: new Date(NOW.getTime() + 3_600_000), chain });
+    expect(missingEvents(repo).length).toBe(1);
+    await swap(repo, "day2", "W", 300, new Date(NOW.getTime() + 86_400_000));
+    await runPlanting({ repo, now: new Date(NOW.getTime() + 86_400_000), chain });
+    expect(missingEvents(repo).length).toBe(2);
+    expect(repo.events.map((e) => e.kind)).not.toContain("leg_skipped");
+  });
+
+  it("kToken missing, fToken present: the lending leg goes to Jupiter Lend up front, though Kamino ranks first", async () => {
+    const repo = await seeded([83, 62, 70]);
+    await seedVenues(repo);   // Kamino ahead on its 7-day average
+    await repo.saveRules("U", { allocation: split({ USDC_LEND: 100 }) });
+    const builds: BuildArgs[] = [];
+    await runPlanting({ repo, now: NOW, chain: recording(builds, { setupAccounts: accountsWithout(KLEND.USDC_LEND.collateralMint) }) });
+    expect(builds.map((b) => [b.asset, b.venue])).toEqual([["USDC_LEND", "jupiter_lend"]]);
+    expect(repo.events.map((e) => e.kind)).not.toContain("venue_fallback");
+    expect(missingEvents(repo)).toEqual([]);   // still available (one venue)
+  });
+
+  it("fToken missing, kToken present: Kamino; a Kamino failure never retries on Jupiter Lend (no receipt there)", async () => {
+    const repo = await seeded([83, 62, 70]);
+    await seedVenues(repo, { jupiter_lend: { avg7Pct: 4.6 } });   // Jupiter ranks first by a hair
+    await repo.saveRules("U", { allocation: split({ USDC_LEND: 100 }) });
+    const builds: BuildArgs[] = [];
+    const base = fakeChain();
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const r = await runPlanting({ repo, now: NOW, chain: fakeChain({ setupAccounts: accountsWithout(JLEND.USDC_LEND.fTokenMint), buildPlantingTx: async (a) => { builds.push(a); if (a.venue === "kamino_klend") throw new Error("K-Lend reserve stale"); return base.buildPlantingTx(a); } }) });
+      expect(builds.map((b) => b.venue)).toEqual(["kamino_klend"]);
+      expect(r.skipped).toEqual([{ wallet: "W", reason: "leg failed" }]);
+      expect(repo.events.map((e) => e.kind)).not.toContain("venue_fallback");
+    } finally { spy.mockRestore(); }
+  });
+
+  it("both receipts missing: the lending asset is unavailable and its share goes to SKR", async () => {
+    const repo = await seeded([83, 62, 70]);
+    await seedVenues(repo);
+    await repo.saveRules("U", { allocation: split({ USDC_LEND: 70, SKR: 30 }) });
+    const builds: BuildArgs[] = [];
+    await runPlanting({ repo, now: NOW, chain: recording(builds, { setupAccounts: accountsWithout(KLEND.USDC_LEND.collateralMint, JLEND.USDC_LEND.fTokenMint) }) });
+    expect(builds.map((b) => b.asset)).toEqual(["SKR"]);
+    expect(missingEvents(repo).map((e) => (e.detail as { assets: string[] }).assets)).toEqual([["USDC_LEND"]]);
+  });
+
+  it("the accounts read fails: a skip (nothing pulled, nothing claimed), never a build failure toward the outage stop; a 429 is rpc busy", async () => {
+    const repo = await seeded([83, 62, 70], { planted: true });
+    const builds: BuildArgs[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const r = await runPlanting({ repo, now: NOW, chain: recording(builds, { setupAccounts: async () => { throw new Error("rpc down"); } }) });
+      expect(builds).toEqual([]);
+      expect(r.skipped).toEqual([{ wallet: "W", reason: "accounts unreadable" }]);
+      expect(repo.events.map((e) => e.kind)).not.toContain("pull_failed");
+      expect((await repo.unplantedSwaps("W")).length).toBe(3);
+      const busy = await runPlanting({ repo, now: NOW, chain: recording(builds, { setupAccounts: async () => { throw Object.assign(new Error("Solana error #8100002"), { name: "SolanaError", context: { __code: 8100002, statusCode: 429 } }); } }) });
+      expect(busy.skipped).toEqual([{ wallet: "W", reason: "rpc busy" }]);
+    } finally { spy.mockRestore(); }
+  });
+
+  it("slow opening is retired: a new user's first planting may take any coin whose account exists", async () => {
+    const repo = await seeded([100]);
+    await repo.saveRules("U", { managed: false, pins: { stORE: 0 }, plantThresholdCents: 100, allocation: split({ hSOL: 100 }) });
+    const builds: BuildArgs[] = [];
+    await runPlanting({ repo, now: NOW, chain: recording(builds) });
+    expect(builds.map((b) => b.asset)).toEqual(["hSOL"]);
   });
 });
 

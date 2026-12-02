@@ -5,7 +5,6 @@ import type { CarryKind, PlantingLegRow, PlantingRow, VenueDayRow, WalletRow } f
 import { rulesRowToRules } from "@/db/types";
 import { alertFounder, guardRefusalCard } from "./founder-alert";
 import { pickAsset, type Asset, type Ledger } from "@/domain/allocation";
-import { coinOpening, OPEN_STEP_CENTS, type Opening } from "@/domain/opening";
 import { ASSETS, COINS, LEND_ASSETS, isLendAsset, type LendAsset, type LiveAsset, type Split } from "@/domain/coins";
 import { addDays, dayOf } from "@/domain/day";
 import { capCarryClaim, capLeftCents, coveredOldestFirst, plantAmountCents } from "@/domain/cap";
@@ -22,6 +21,7 @@ import { isHttp429 } from "./http429";
 import { enabledLegs, leashAllowedVenues, leashLegOf, leashLive, LEASH_ERRORS, LEG_SPEC, postedPriceRefusal, skrPriceSource, type LeashConfig, type LeashLegByte } from "./leash";
 import type { ParsedPrice } from "./pyth";
 import { klendDeliveryShortfall } from "./venues/klend";
+import { assetAvailability, type AssetAvailability } from "./asset-accounts";
 import { jlendDeliveryShortfall } from "./venues/jlend";
 
 /**
@@ -113,6 +113,8 @@ export type Chain = {
   /** Resolves when the leg's price is usable under `cfg` (polling up to `waitS`); throws otherwise. Leg 0 (SKR): resolves at once when
    *  PYTH_API_KEY is set (its price is posted in the build), else throws (no source, R324). */
   priceFresh(leg: number, cfg: PriceCfg, waitS: number): Promise<void>;
+  /** 12-02 (rent C, owner ruling): the setup mints (user-setup.ts SETUP_MINTS) whose classic ATA for `user` exists, ONE read; throws on an RPC error. */
+  setupAccounts(user: string): Promise<ReadonlySet<string>>;
 };
 
 export type Planted = { wallet: string; asset: LiveAsset; pullCents: number; signature: string };
@@ -173,7 +175,6 @@ async function runPlantingIn(a: RunArgs, deadline: number): Promise<{ planted: P
     prices: { USDC_LEND: (await a.repo.getCoinDay(day, "USDC_LEND"))?.priceUsd ?? null, SOL_LEND: (await a.repo.getCoinDay(day, "SOL_LEND"))?.priceUsd ?? null },
     gate: startPriceWaits(a.chain, leash, wallets.some((w) => w.linkModel === "leash"), deadline),
     deadline,
-    opened: new Map(),
   };
   let pastDeadline = 0;
   let buildFailures = 0;
@@ -228,9 +229,7 @@ async function runPlantingIn(a: RunArgs, deadline: number): Promise<{ planted: P
   return { planted, skipped };
 }
 
-type RunCtx = { leash: LeashConfig | null; venueDays: VenueDayRow[]; yesterday: VenueDayRow[]; prices: Partial<Record<LendAsset, number | null>>; gate: (leg: LeashLegByte) => Promise<boolean>; deadline: number;
-  /** Slow opening: the kinds each user's plantings were sent this run (user -> kinds); a ledger key appears only at confirmation. */
-  opened: Map<string, Set<LiveAsset>> };
+type RunCtx = { leash: LeashConfig | null; venueDays: VenueDayRow[]; yesterday: VenueDayRow[]; prices: Partial<Record<LendAsset, number | null>>; gate: (leg: LeashLegByte) => Promise<boolean>; deadline: number };
 
 /** Seconds left of `want`, cut to the run deadline. */
 const waitWithin = (want: number, deadline: number) => Math.max(0, Math.min(want, Math.floor((deadline - Date.now()) / 1000)));
@@ -741,10 +740,10 @@ export class SplitUnder100Error extends Error {
  * the default (skrFloor 0). Then the disabled legs' shares, and any stale share on a coin the user switched off, go to the on coins
  * (redistributeDisabled with userOff), so an off coin is never in the target. Null when no on coin can take money today (or the
  * target is empty): "no leg enabled". Throws SplitUnder100Error when the target sums under 100 (a broken allocation row).
- * Slow opening (season 11-23): `waiting` coins (not open yet) join userOff, so they get 0 and the target still sums to 100.
+ * 12-02 (rent C, owner ruling): slow opening (season 11-23) is retired; an asset whose account the user has not set up is `disabled`.
  */
-export function plantingTarget(rules: Pick<Rules, "allocation" | "pins" | "managed" | "stop">, disabled: readonly LiveAsset[], waiting: readonly LiveAsset[] = []): Split | null {
-  const userOff = ASSETS.filter((c) => !isOn(rules.pins, c) || waiting.includes(c));
+export function plantingTarget(rules: Pick<Rules, "allocation" | "pins" | "managed" | "stop">, disabled: readonly LiveAsset[]): Split | null {
+  const userOff = ASSETS.filter((c) => !isOn(rules.pins, c));
   const floored = withStoreFloor(rules.allocation, {
     skrFloor: isOn(rules.pins, "SKR") ? floorFor(rules.managed, rules.stop) : 0,
     off: disabled.includes("stORE") || rules.pins.stORE === 0,
@@ -759,19 +758,30 @@ export function plantingTarget(rules: Pick<Rules, "allocation" | "pins" | "manag
 }
 
 /**
- * Slow opening (season 11-23): the planting target for a user whose `ledgers` (every wallet, any status) say which coin kinds are
- * open. Coins that wait (domain/opening) get 0 and their share goes to the coins the user may plant. When some coin waits, a coin
- * that is not open and had no share is held at 0 too (`shut`), so the hand-on can never open a kind past the limit. `shut` is the
- * waiting coins plus those; empty when nothing waits. Throws SplitUnder100Error like plantingTarget.
+ * 12-02 (rent C, owner ruling; Kimi rent-C scope item 6): an asset the user switched on whose account is missing is unavailable today
+ * (its share goes to the available ones, or the change waits). Recorded as `asset_account_missing` at most once per wallet per day per
+ * set of assets (legSkipped's dedup), never a founder alert: it ends when the user's next link, re-link or top-up sets the account up.
+ * A failed read or write is logged only; it never stops the planting.
  */
-export function openingTarget(rules: Pick<Rules, "allocation" | "pins" | "managed" | "stop">, disabled: readonly LiveAsset[], ledgers: readonly Ledger[]): { target: Split | null; opening: Opening | null; shut: LiveAsset[] } {
-  const first = plantingTarget(rules, disabled);
-  if (!first) return { target: null, opening: null, shut: [] };
-  const opening = coinOpening(ledgers, first);
-  if (opening.waiting.length === 0) return { target: first, opening, shut: [] };
-  const waits = opening.waiting.map((x) => x.asset);
-  const shut = ASSETS.filter((c) => waits.includes(c) || (first[c] <= 0 && !opening.open.includes(c)));
-  return { target: plantingTarget(rules, disabled, shut), opening, shut };
+async function accountsMissing(a: { repo: Repo; now: Date }, w: WalletRow, rules: Pick<Rules, "allocation" | "pins" | "managed" | "stop">, avail: AssetAvailability) {
+  let wanted: Split | null = null;
+  try {
+    wanted = plantingTarget(rules, []);
+  } catch {
+    wanted = null;
+  }
+  const assets = avail.missing.filter((c) => wanted !== null && wanted[c] > 0);
+  if (assets.length === 0) return;
+  const day = dayOf(a.now);
+  const key = `${w.pubkey}:${[...assets].sort().join(",")}`;
+  console.log(`planting for ${w.pubkey}: no account yet for ${assets.join(", ")}; those wait for the user's own setup (rent C)`);
+  try {
+    const seen = await a.repo.listEvents(w.userPubkey, ["asset_account_missing"], 50);
+    if (seen.some((e) => { const d = e.detail as { day?: string; key?: string } | null; return d?.day === day && d?.key === key; })) return;
+    await a.repo.addEvent({ userPubkey: w.userPubkey, walletPubkey: w.pubkey, kind: "asset_account_missing", detail: { assets, day, key } });
+  } catch (e) {
+    console.error(`asset_account_missing for ${w.pubkey} not recorded (${message(e)})`);
+  }
 }
 
 /**
@@ -942,13 +952,31 @@ async function plantOneOrThrow(a: RunArgs, w: WalletRow, ctx: RunCtx): Promise<P
   let recent: Partial<Record<LendAsset, AutoVenue>> | undefined;
   const venues: Partial<Record<LendAsset, AutoVenue | null>> = {};
   const disabled: LiveAsset[] = [];
+  const disable = (leg: LiveAsset) => { if (!disabled.includes(leg)) disabled.push(leg); };
+  // 12-02 (rent C, owner ruling; Kimi rent-C scope item 1): the planting no longer creates the user's coin or receipt account, so an
+  // asset whose account is missing is disabled HERE, before the target and the picker, from one read of the user's 7 setup accounts;
+  // a lending asset may use only the venues whose receipt account exists. A rate limit is "try later" for the wallet (plantOne); any
+  // other failed read skips the wallet today (nothing pulled, nothing claimed), never a build failure toward the outage stop.
+  let avail: AssetAvailability;
+  try {
+    avail = assetAvailability(await a.chain.setupAccounts(w.userPubkey));
+  } catch (e) {
+    if (isHttp429(e)) throw e;
+    console.error(`planting for ${w.pubkey} skipped: the user's accounts could not be read (${message(e)}); the next run plants`);
+    return { wallet: w.pubkey, reason: "accounts unreadable" };
+  }
+  for (const leg of avail.missing) {
+    disable(leg);
+    if (isLendAsset(leg)) venues[leg] = null;
+  }
+  await accountsMissing(a, w, rules, avail);
   const checkLend = async (leg: LendAsset) => {
     if (positionsUsd === undefined) positionsUsd = await a.chain.lendingPositions(w.userPubkey).then((p) => lendingUsdByProtocol(p, ctx.venueDays, ctx.prices)).catch((e) => { console.error(`lending positions of ${w.userPubkey} unreadable (${message(e)}); no lending today`); return null; });
-    const allowed = enabled ? leashAllowedVenues(enabled, leg) : undefined;
+    const allowed = (enabled ? leashAllowedVenues(enabled, leg) : AUTO_VENUES).filter((v) => avail.venues[leg].includes(v));
     recent ??= await recentLendVenues(a.repo, w.userPubkey, w.pubkey);
     const sticky = positionsUsd === null ? null : recent[leg] ?? null;
-    venues[leg] = positionsUsd === null ? null : pickVenueSticky({ candidates: venueCandidates(leg, ctx.venueDays, ctx.yesterday), lendingUsdByProtocol: positionsUsd, addUsd: amount.pullCents / 100, sticky, ...(allowed ? { allowed } : {}) });
-    if (!venues[leg]) disabled.push(leg);
+    venues[leg] = positionsUsd === null ? null : pickVenueSticky({ candidates: venueCandidates(leg, ctx.venueDays, ctx.yesterday), lendingUsdByProtocol: positionsUsd, addUsd: amount.pullCents / 100, sticky, allowed });
+    if (!venues[leg]) disable(leg);
   };
   for (const leg of ASSETS) {
     // PREFLIGHT 10-04 s20 (Kimi F5): a leashed user's 0% legs are checked too. When every leg with a share is disabled,
@@ -956,8 +984,8 @@ async function plantOneOrThrow(a: RunArgs, w: WalletRow, ctx: RunCtx): Promise<P
     // "no leg enabled" test planted stORE. Unleashed users skip their 0% legs here, so the lending-positions read stays off the
     // SKR-only path; the pass below checks them once any leg is disabled.
     if (rules.allocation[leg] <= 0 && !enabled) continue;
-    if (isLendAsset(leg)) await checkLend(leg);
-    else if (enabled && !enabled.has(leashLegOf(leg, null))) disabled.push(leg);
+    if (isLendAsset(leg)) { if (!(leg in venues)) await checkLend(leg); }
+    else if (enabled && !enabled.has(leashLegOf(leg, null))) disable(leg);
   }
   // Residual N1 (10-05): the water-fill gives points to the leg with the most headroom, and a 0% lending leg has full headroom, so
   // once any leg is disabled every lending leg needs its venue. A lending leg with no venue is itself disabled and gets no points.
@@ -966,22 +994,11 @@ async function plantOneOrThrow(a: RunArgs, w: WalletRow, ctx: RunCtx): Promise<P
   if (disabled.length > 0 || staleOff) for (const leg of LEND_ASSETS) if (!(leg in venues)) await checkLend(leg);
   // A5 + R2-N3 (11-15): the target always sums to 100 (redistributeDisabled conserves the split). A row that does not is a broken
   // invariant: the planting is skipped here (no pull, nothing claimed), never thrown on to plantOne's "build failed" outage count.
-  // Slow opening (season 11-23): the user's open kinds and planted dollars come from every wallet's ledger, plus the kinds this run
-  // already sent for the user (their ledger keys appear only at confirmation). pickAsset below stays per wallet. A failed read is a
-  // skip (nothing pulled, nothing claimed), not a build failure toward the outage stop: the wallet plants on the next run.
-  let ledgers: Ledger[];
-  try {
-    ledgers = (await a.repo.listWalletsOf(w.userPubkey)).map((x) => x.ledgerCents);
-  } catch (e) {
-    console.error(`planting for ${w.pubkey} skipped: the user's wallets could not be read (${message(e)}); the next run plants`);
-    return { wallet: w.pubkey, reason: "wallets unreadable" };
-  }
-  for (const k of ctx.opened.get(w.userPubkey) ?? []) ledgers.push({ [k]: 0 });
+  // 12-02 (rent C, owner ruling; Kimi rent-C scope item 5): slow opening (season 11-23) is retired: it existed only because the
+  // puller paid each new coin's rent. The accounts read above replaces it; an asset with no account is simply disabled.
   let target: Split | null;
-  let shut: readonly LiveAsset[] = [];
-  let opening: Opening | null = null;
   try {
-    ({ target, shut, opening } = openingTarget(rules, disabled, ledgers));
+    target = plantingTarget(rules, disabled);
   } catch (e) {
     if (!(e instanceof SplitUnder100Error)) throw e;
     const line = `ALERT: planting for ${w.pubkey} skipped: ${e.message}`;
@@ -1047,7 +1064,8 @@ async function plantOneOrThrow(a: RunArgs, w: WalletRow, ctx: RunCtx): Promise<P
   const retriedVenue = new Set<LendAsset>();
   const otherVenue = (leg: LendAsset, not: AutoVenue): AutoVenue | null => {
     if (!positionsUsd) return null;
-    const allowed = (enabled ? leashAllowedVenues(enabled, leg) : AUTO_VENUES).filter((v) => v !== not);
+    // 12-02 (rent C): the other venue only when its receipt account exists (the planting no longer creates it).
+    const allowed = (enabled ? leashAllowedVenues(enabled, leg) : AUTO_VENUES).filter((v) => v !== not && avail.venues[leg].includes(v));
     return pickVenue({ candidates: venueCandidates(leg, ctx.venueDays, ctx.yesterday), lendingUsdByProtocol: positionsUsd, addUsd: amount.pullCents / 100, allowed });
   };
   const fallbackOrSkip = async (failed: LiveAsset, err: string): Promise<Attempt | null> => {
@@ -1069,10 +1087,7 @@ async function plantOneOrThrow(a: RunArgs, w: WalletRow, ctx: RunCtx): Promise<P
     }
     // Review M4: a leashed user never falls back to SKR while leg 0 has no price source (no PYTH_API_KEY, R324): it would be skipped there anyway.
     // 11-15: a user who switched SKR off never gets it as a fallback; the failed leg waits for the next run.
-    // Season 11-23 (slow opening): a SKR that waits to open is never a fallback, nor a SKR not open yet when the user has no free
-    // slot (open kinds x $5 above what they planted): the fallback would open a kind past the limit.
-    const skrPastLimit = !!opening && !opening.open.includes("SKR") && opening.open.length * OPEN_STEP_CENTS > opening.plantedCents;
-    if (isLendAsset(failed) || disabled.includes("SKR") || !isOn(rules.pins, "SKR") || shut.includes("SKR") || skrPastLimit || (leashed && !skrPriceSource())) {
+    if (isLendAsset(failed) || disabled.includes("SKR") || !isOn(rules.pins, "SKR") || (leashed && !skrPriceSource())) {
       await legSkipped(a, w, failed, err);
       return null;
     }
@@ -1211,8 +1226,6 @@ async function plantOneOrThrow(a: RunArgs, w: WalletRow, ctx: RunCtx): Promise<P
   // From here the transaction may be on chain: an error (a database write, the confirm, the share read) is "send unknown",
   // never "build failed" (09-29), so it does not count toward the outage stop; the row stays `sent` for the next run to reconcile.
   sendStarted = true;
-  // Slow opening: a send that did not fail on chain may have opened this kind; the rest of this user's run counts it as open.
-  const markOpened = () => void ctx.opened.set(w.userPubkey, (ctx.opened.get(w.userPubkey) ?? new Set<LiveAsset>()).add(asset));
   try {
     try {
       await a.chain.sendPlanting(built);
@@ -1230,12 +1243,10 @@ async function plantOneOrThrow(a: RunArgs, w: WalletRow, ctx: RunCtx): Promise<P
       if (status === "pending") {
         // Left as `sent` with its round-ups claimed; the next run reconciles it by signature instead of pulling again.
         console.error(`planting for ${w.pubkey} sent but unconfirmed (${built.signature}): ${message(e)}; reconciled next run${built.postedPrice ? "; its posted price account is NOT reclaimed (the planting may still land): reclaim it by hand from the build's cleanup" : ""}`);
-        markOpened();
         await a.repo.addEvent({ userPubkey: w.userPubkey, walletPubkey: w.pubkey, kind: "pull_failed", detail: { stage: "confirm", err: message(e), signature: built.signature } });
         return { wallet: w.pubkey, reason: "send unknown" };
       }
     }
-    markOpened();
     // 11-30 (security review): this run's own confirm takes the same conditional write as the reconciler, so a pass that reconciled
     // this row while the confirm was slow (the row's ts is the run's start) is the only one to book it: never two ledger bumps.
     if (await a.repo.settleSentPlanting(planting.id, "confirmed")) await bookConfirmed(a.repo, a.chain, planting, outBefore);

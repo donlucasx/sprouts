@@ -53,8 +53,8 @@ const ATA_CREATE_IDEMPOTENT = 1;
 const userAta = async (user: string, mint: string) => (await findAssociatedTokenPda({ owner: user as Address, mint: mint as Address, tokenProgram: TOKEN_PROGRAM_ADDRESS }))[0] as string;
 
 /**
- * The setup mints of the coins switched on, most-used first: "switched on" = the run's own target before slow opening
- * (plantingTarget(rules, [])), so a coin that would wait is set up too. Ties in table order. A null or broken target: none.
+ * The setup mints of the coins switched on, most-used first: "switched on" = the run's own target with nothing disabled
+ * (plantingTarget(rules, [])). Ties in table order. A null or broken target: none. (12-02, rent C: slow opening is retired.)
  */
 export function setupOrder(rules: Pick<Rules, "allocation" | "pins" | "managed" | "stop">): Address[] {
   let target;
@@ -77,6 +77,16 @@ export async function missingSetupMints(user: Address, rules: Pick<Rules, "alloc
   const atas = await Promise.all(mints.map((m) => userAta(user, m)));
   const { value } = await rpc().getMultipleAccounts(atas as Address[], { encoding: "base64", commitment: "confirmed" }).send();
   return mints.filter((_, i) => !value[i]);
+}
+
+/**
+ * 12-02 (rent C, owner ruling): the setup mints (all 7, whatever is switched on) whose classic ATA for `user` exists, from ONE
+ * getMultipleAccounts read. The planting run's availability gate (asset-accounts.ts). Throws on a failed read.
+ */
+export async function existingSetupMints(user: Address): Promise<Set<string>> {
+  const atas = await Promise.all(SETUP_MINTS.map((m) => userAta(user, m)));
+  const { value } = await rpc().getMultipleAccounts(atas as Address[], { encoding: "base64", commitment: "confirmed" }).send();
+  return new Set(SETUP_MINTS.filter((_, i) => !!value[i]));
 }
 
 /** CreateIdempotent of `user`'s own classic ATA per mint, paid by `user`: accounts [payer, ata, owner, mint, system, token], data [1]. */
