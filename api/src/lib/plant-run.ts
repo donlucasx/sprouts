@@ -379,9 +379,11 @@ async function reconcileSentPlantings(a: { repo: Repo; now: Date; chain: Chain; 
   }
 }
 
-/** 12-02 (audit 1.2): the first day the repair may book. bookConfirmed's old order bumped the ledger BEFORE the share read, so an
- *  older NULL row (9iW6, 11-25, fixed by hand) already has its ledger bump: repairing it would bump it twice. */
-export const REPAIR_FROM = new Date("2026-12-03T00:00:00Z");
+/** 12-02 (audit 1.2): the oldest planting the repair may book. bookConfirmed's old order bumped the ledger BEFORE the share read, so
+ *  an old-code NULL row already has its ledger bump and repairing it would bump it twice. Production read 12-02 (Kimi review #1):
+ *  the ONLY such row ever is 9iW6's of 11-25 14:00 (fixed by hand), so the boundary is the next day, not the deploy date. Before
+ *  deploying, spikes/ops/unbooked-check.ts must again list no NULL row on or after this date. */
+export const REPAIR_FROM = new Date("2026-11-26T00:00:00Z");
 /** Only rows this old: a planting confirmed a moment ago may still be inside its own run's booking. */
 const REPAIR_AFTER_MS = 30 * 60_000;
 
@@ -421,11 +423,9 @@ async function bookConfirmed(repo: Repo, chain: Chain, p: PlantingRow, outBefore
     const after = await chain.readShares(p.userPubkey);
     // A repair runs hours later: `after` holds later plantings too, so what this one minted comes from its own legs.
     const minted = p.sharesBefore === null || opts.repair ? await estimateMinted(chain, legs) : after - p.sharesBefore;
-    if (opts.repair) {
-      if (!(await repo.setPlantingSharesIfUnset(p.id, { before: p.sharesBefore, after, minted }))) return;   // booked meanwhile
-    } else {
-      await repo.setPlantingShares(p.id, { before: p.sharesBefore, after, minted });
-    }
+    // Kimi review #2: the guarded write is the ONE claim on "who books this planting" in every path (the run, the stuck-sent
+    // reconciler, the repair), so two passes racing on one row bump its ledger once. False = booked by another pass: stop here.
+    if (!(await repo.setPlantingSharesIfUnset(p.id, { before: p.sharesBefore, after, minted }))) return;
     for (const leg of legs) await repo.bumpLedger(p.walletPubkey, leg.asset as LiveAsset, leg.usdcInCents);
     await recordLanded(repo, chain, p, legs, minted, outBefore);
   } finally {

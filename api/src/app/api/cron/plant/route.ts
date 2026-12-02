@@ -26,7 +26,7 @@ import { flushHeliusCredits, checkHeliusCredits } from "@/lib/helius-credits";
 import { config } from "@/lib/config";
 
 export const runtime = "nodejs";
-export const maxDuration = 800; // 11-25 (Pro): 300 s killed the run under Helius 429 slowdowns (19 of ~45 planted); the reconcile now uses it (S-HJAK); planting/crank/remainder deadlines unchanged
+export const maxDuration = 800; // 11-25 (Pro): 300 s killed the run under Helius 429 slowdowns (19 of ~45 planted); 12-02: the crank runs first on its own 90 s budget, later deadlines shift by its time
 /** The moves step reads no position past this many ms from the run's start (the planting's own cutoff is 240 s). */
 const MOVES_DEADLINE_MS = 150_000;
 /** The planting run starts no wallet past this (Review M1); since 11-27 also the last moment any of the route's Jupiter waits may end. */
@@ -96,7 +96,7 @@ const json = (v: unknown) => JSON.parse(JSON.stringify(v, (_k, x) => (typeof x =
 /** Once a day (Vercel cron, bearer = CRON_SECRET): plant, crank withdrawals, reconcile the Seed Vaults' own stakes, clean up, keep the database awake. */
 export async function GET(request: Request) {
   if (!cronAuthorized(request.headers.get("authorization"))) return apiError("unauthorized", { error: "Unauthorized." }, { status: 401 });
-  // Review M1: the planting run starts no new wallet past 240 s from here, so the crank, the reconcile and the cleanup always run.
+  // Review M1: the planting run starts no new wallet past 240 s (plus the crank's time, 12-02), so the remainders and the cleanup always run.
   const startedMs = Date.now();
   let run: { repo: Repo; day: string; startedAt: Date } | null = null;
   try {
@@ -120,8 +120,8 @@ export async function GET(request: Request) {
     const base = startedMs + (Date.now() - crankStarted);
     // The Yield Manager's steps before the planting run (spec 6.1): snapshot the venues, then the coins (its lending legs read today's
     // venue rows), decide each stop's split, apply to users, propose moves. Budgets: decide 90 s (DECIDE_BUDGET_MS); the moves step
-    // reads no position past 150 s from the start; planting starts no new wallet past 240 s, the crank none past 250 s, the
-    // remainder retry none past 260 s, the reconcile none past 700 s; the whole route has 800 s (11-25).
+    // reads no position past 150 s and planting starts no new wallet past 240 s, both counted from `base` (the start plus the crank's
+    // time, 12-02); the remainder retry has 20 s of its own; the reconcile has its own route (11-30); the whole route has 800 s.
     // realVenueReads() is built inside each step, so a missing JUPITER_API_KEY or RPC fails that step loudly in the log, not the run.
     const venues = await step("venues", () => snapshotVenues({ repo, now, reads: realVenueReads() }));
     const coins = await step("snapshot", () => snapshotCoins({ repo, now, reads: realCoinReads(repo, now, base + PLANTING_DEADLINE_MS) }));

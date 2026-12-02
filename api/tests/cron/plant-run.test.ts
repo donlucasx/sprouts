@@ -3103,3 +3103,16 @@ describe("zero round-ups are never pending and never claimed (audit 1.1)", () =>
     expect(swaps.filter((s) => s.roundupCents === 0).every((s) => s.plantingId === null)).toBe(true);
   });
 });
+
+// 12-02 (Kimi review #2): the guarded shares write is the single claim in every booking path, so two passes racing on one row (the
+// daily repair vs an hourly pass's stuck-sent reconciler) bump its ledger once.
+describe("one claim per booking (Kimi review #2)", () => {
+  it("when another pass already booked the planting (the guarded write answers false), this pass bumps no ledger and records nothing", async () => {
+    const repo = await seeded([83, 62, 70]);
+    repo.setPlantingSharesIfUnset = async () => false;   // another pass won the claim between settle and book
+    const r = await runPlanting({ repo, now: NOW, chain: fakeChain({ signatureStatus: async () => "confirmed" }) });
+    expect([...repo.plantings.values()][0].status).toBe("confirmed");
+    expect(r.planted.length + r.skipped.length).toBeGreaterThan(0);
+    expect((await repo.getWallet("W"))!.ledgerCents.SKR ?? 0).toBe(0);
+  });
+});

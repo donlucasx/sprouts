@@ -1,6 +1,8 @@
 -- 12-02 (app-wide audit 3.4, Kimi 4): indexes for the reads that run per user or per daily run. Before, every one of these was a
 -- sequential scan; at ~1,800 users that is cheap, at 10x it is the database's main load. Additive only, no data change.
--- Run in the Supabase SQL editor, before or after the API deploy (the code does not depend on them). `if not exists` makes a re-run safe.
+-- Run in the Supabase SQL editor RIGHT AFTER the API deploy (Kimi review #4: the rebuilt swaps_unplanted below matches only the new
+-- unplantedSwaps query; before the deploy the old query cannot use it). `if not exists` makes a re-run safe. Each build takes a brief
+-- write lock (not CONCURRENTLY: the SQL editor runs a transaction); sub-second at today's sizes.
 
 -- plantings: per-user history and the confirmed ledger (listConfirmedPlantings, recentPlantings, hasPlanting), the stuck-`sent`
 -- reconcile and the booking repair (by status and time).
