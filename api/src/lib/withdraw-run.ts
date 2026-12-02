@@ -3,6 +3,7 @@ import { alertFounder, type AlertCard } from "./founder-alert";
 import type { Repo } from "@/db/repo";
 import type { WithdrawalRow } from "@/db/types";
 import type { Position } from "./staking";
+import { dayOf } from "@/domain/day";
 
 const COOLDOWN_MS = 48 * 3_600_000;
 /**
@@ -13,7 +14,7 @@ export const SUPERSEDED_SLACK_MS = 5 * 60_000;
 
 export type WithdrawChain = {
   readPosition(user: string): Promise<Position>;
-  /** Sends the permissionless withdraw for the user's position and returns the signature. */
+  /** Sends the permissionless withdraw for the user's position and returns the signature. Throws an error named "SkrAccountMissing" (staking.ts), nothing sent, when the user's SKR account does not exist. */
   crankWithdraw(user: string): Promise<string>;
 };
 
@@ -72,9 +73,10 @@ export async function insertCooldownRow(repo: Repo, user: string, position: Posi
  */
 export async function runWithdrawCrank(a: {
   repo: Repo; now: Date; chain: WithdrawChain; deadlineMs?: number; alert?: (card: AlertCard) => Promise<void>;
-}): Promise<{ cranked: string[]; failed: string[]; skipped: string[]; deferred: string[] }> {
+}): Promise<{ cranked: string[]; failed: string[]; skipped: string[]; deferred: string[]; waiting: string[] }> {
   const cranked: string[] = [];
   const failed: string[] = [];
+  const waiting: string[] = [];
   const skipped: string[] = [];
   const deferred: string[] = [];
   const deadline = a.deadlineMs ?? Number.POSITIVE_INFINITY;
@@ -120,6 +122,17 @@ export async function runWithdrawCrank(a: {
       }
       cranked.push(target.id);
     } catch (e) {
+      // 12-02 (rent C, owner ruling): the user's SKR account is missing (an app older than 0.1.13 signed the unstake, or the user closed
+      // the account). The puller no longer creates it, so nothing is sent: the row stays open and the next run tries again. Not a
+      // failure (no withdraw_failed, no founder card): one asset_account_missing event per user per day, for the ops count.
+      if (e instanceof Error && e.name === "SkrAccountMissing") {
+        const ids = due.map((w) => w.id).filter((id) => !closedHere.has(id));
+        if (target !== null && !ids.includes(target.id)) ids.push(target.id);
+        waiting.push(...ids);
+        console.log(`withdraw crank for ${user}: no SKR account yet; the withdrawal waits for the user to create it`);
+        await skrAccountMissing(a.repo, user, a.now, target?.id ?? ids[0] ?? null).catch((err) => console.error(`asset_account_missing for ${user} not recorded (${errorText(err)})`));
+        continue;
+      }
       // Only a throw before the withdraw went out lands here (the booking after the send has its own catch). One failure per row
       // still open that this run meant to deliver (the ops light resolves each when it closes): the due rows not closed here, and the
       // target row when it is not one of them (a live row not yet due, or the row fix E added).
@@ -130,5 +143,14 @@ export async function runWithdrawCrank(a: {
       for (const id of ids) await a.repo.addEvent({ userPubkey: user, walletPubkey: null, kind: "withdraw_failed", detail: { withdrawal: id, err: errorText(e) } });
     }
   }
-  return { cranked, failed, skipped, deferred };
+  return { cranked, failed, skipped, deferred, waiting };
+}
+
+/** 12-02 (rent C): the crank's wait for a missing SKR account, recorded at most once per user per day. */
+async function skrAccountMissing(repo: Repo, user: string, now: Date, withdrawal: string | null): Promise<void> {
+  const day = dayOf(now);
+  const key = `${user}:withdraw:SKR`;
+  const seen = await repo.listEvents(user, ["asset_account_missing"], 50);
+  if (seen.some((e) => { const d = e.detail as { day?: string; key?: string } | null; return d?.day === day && d?.key === key; })) return;
+  await repo.addEvent({ userPubkey: user, walletPubkey: null, kind: "asset_account_missing", detail: { stage: "withdraw", assets: ["SKR"], withdrawal, day, key } });
 }

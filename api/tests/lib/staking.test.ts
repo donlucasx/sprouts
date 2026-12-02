@@ -32,16 +32,16 @@ describe("staking helpers", () => {
   });
 
   // 10-05 (the Saga's 5 SKR, failed twice with AccountNotInitialized on user_token_account): Sprouts stakes for the user, so their
-  // SKR account may never exist; the crank creates it first (idempotent, the puller pays), then withdraws into it.
-  it("the crank creates the user's SKR account before the withdraw, paid by the puller", async () => {
+  // SKR account may never exist. 12-02 (rent C, owner ruling): the crank no longer creates it (the puller paid); the user's own
+  // withdraw does (withdraw/build). The crank is the withdraw alone, into that account.
+  it("the crank is the withdraw alone, into the user's SKR account: no create, nothing paid by the puller", async () => {
     const [ata] = await findAssociatedTokenPda({ owner: user, mint: SKR_MINT, tokenProgram: TOKEN_PROGRAM_ADDRESS });
-    const [create, withdraw] = await buildCrankWithdrawIxs({ payer: createNoopSigner(payerAddress), user });
-    expect(create.programAddress).toBe(ASSOCIATED_TOKEN_PROGRAM_ADDRESS);
-    expect(create.data![0]).toBe(1); // CreateIdempotent: an existing account is left alone
-    expect(create.accounts!.map((a) => a.address)).toEqual(expect.arrayContaining([payerAddress, ata, user, SKR_MINT]));
-    expect(create.accounts!.filter((a) => isSigner(a.role)).map((a) => a.address)).toEqual([payerAddress]);
-    expect(withdraw.programAddress).toBe(SKR_STAKING_PROGRAM);
-    expect(withdraw.accounts!.map((a) => a.address)).toContain(ata);
+    const ixs = await buildCrankWithdrawIxs({ user });
+    expect(ixs.length).toBe(1);
+    expect(ixs.some((ix) => ix.programAddress === ASSOCIATED_TOKEN_PROGRAM_ADDRESS)).toBe(false);
+    expect(ixs[0].programAddress).toBe(SKR_STAKING_PROGRAM);
+    expect(ixs[0].accounts!.map((a) => a.address)).toContain(ata);
+    expect(ixs[0].accounts!.map((a) => a.address)).not.toContain(payerAddress);
   });
 
   // Task 7: the unstake is the one act only the Seeker's key can do; its shares are read back from the data the wallet signs.

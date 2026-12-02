@@ -4,7 +4,7 @@ import { COINS, type LiveAsset } from "@/domain/coins";
 import type { Rules } from "@/domain/roundup";
 import { KLEND, JLEND } from "./venues/addresses";
 import { plantingTarget } from "./plant-run";
-import { SYSTEM_PROGRAM } from "./constants";
+import { SKR_MINT, SYSTEM_PROGRAM } from "./constants";
 import { rpc } from "./rpc";
 
 /**
@@ -100,12 +100,13 @@ export async function setupCreates(user: Address, mints: readonly Address[]): Pr
  * setup mint; each must be exactly CreateIdempotent ([1]) of `user`'s own classic ATA, paid by `user`, accounts
  * [user, ata(user, mint), user, mint, system, token], each mint once, at most `max` (an integer 0..SETUP_MAX). Returns the rest, which
  * the flow's own check reads unchanged; a setup create later in the transaction stays in the rest (and the flow's check refuses it).
+ * `mints` (12-02, rent C): which mints may be peeled; the 7 setup mints by default, [SKR_MINT] for the SKR withdraw (WITHDRAW_SETUP_MINTS).
  */
-export async function takeSetupPrefix<T extends { program: string; accounts: readonly string[]; data: Uint8Array }>(ixs: readonly T[], user: string, max: number): Promise<T[]> {
+export async function takeSetupPrefix<T extends { program: string; accounts: readonly string[]; data: Uint8Array }>(ixs: readonly T[], user: string, max: number, mints: readonly string[] = SETUP_MINTS): Promise<T[]> {
   if (!Number.isInteger(max) || max < 0 || max > SETUP_MAX) throw new SetupRefused(`max ${max} is not 0..${SETUP_MAX}`);
   const seen = new Set<string>();
   let i = 0;
-  while (i < ixs.length && ixs[i].program === ATA && (SETUP_MINTS as readonly string[]).includes(ixs[i].accounts[3])) {
+  while (i < ixs.length && ixs[i].program === ATA && mints.includes(ixs[i].accounts[3])) {
     const ix = ixs[i];
     const mint = ix.accounts[3];
     if (ix.data.length !== 1 || ix.data[0] !== ATA_CREATE_IDEMPOTENT) throw new SetupRefused("a setup instruction that is not CreateIdempotent");
@@ -156,6 +157,37 @@ export async function plannedSetup(user: Address, rules: () => Promise<Pick<Rule
     return await setupCreates(user, missing.slice(0, n));
   } catch (e) {
     console.error(`user setup: none for ${user} (${e instanceof Error ? e.message : String(e)})`);
+    return [];
+  }
+}
+
+/**
+ * 12-02 (rent C, owner ruling "User creates it when unstaking"): the SKR withdraw the user signs may lead with ONE create of the user's
+ * own SKR account (payer = owner = the user), so the crank (staking.ts) never pays that rent. SKR is NOT a setup mint: only the
+ * withdraw peels it (takeSetupPrefix with these mints, at most WITHDRAW_SETUP_MAX), and only when the app asked (`setupMax` in the
+ * build body; 0.1.12 sends none and gets today's bytes).
+ */
+export const WITHDRAW_SETUP_MINTS: readonly Address[] = Object.freeze([SKR_MINT]);
+export const WITHDRAW_SETUP_MAX = 1;
+/** Kept on top of the rent for the withdraw's create: the unstake's own fee and a little after it (the account is one 165-byte rent). */
+export const WITHDRAW_SETUP_SOL_MARGIN = 5_000_000;
+export const withdrawSetupCovered = (lamports: bigint): boolean => lamports >= BigInt(ATA_RENT_LAMPORTS) + BigInt(WITHDRAW_SETUP_SOL_MARGIN);
+
+/**
+ * The withdraw's create: none unless `max` is 1, the user's SKR account is missing, and the SOL covers it (withdrawSetupCovered). As
+ * every setup, it never blocks: a failed read is no create, logged (the crank then waits for the account, staking.ts SkrAccountMissing).
+ */
+export async function plannedWithdrawSetup(user: Address, max: number): Promise<Instruction[]> {
+  if (max < 1) return [];
+  try {
+    const ata = (await userAta(user, SKR_MINT)) as Address;
+    const { value } = await rpc().getAccountInfo(ata, { encoding: "base64", commitment: "confirmed" }).send();
+    if (value) return [];
+    const { value: lamports } = await rpc().getBalance(user, { commitment: "confirmed" }).send();
+    if (!withdrawSetupCovered(BigInt(lamports))) return [];
+    return await setupCreates(user, WITHDRAW_SETUP_MINTS);
+  } catch (e) {
+    console.error(`withdraw setup: none for ${user} (${e instanceof Error ? e.message : String(e)})`);
     return [];
   }
 }

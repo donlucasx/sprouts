@@ -5,7 +5,7 @@ import {
   type Address, type Instruction, type TransactionSigner, type Commitment,
 } from "@solana/kit";
 import { sendAndConfirmByPolling } from "./confirm";
-import { findAssociatedTokenPda, TOKEN_PROGRAM_ADDRESS, getCreateAssociatedTokenIdempotentInstruction } from "@solana-program/token";
+import { findAssociatedTokenPda, TOKEN_PROGRAM_ADDRESS } from "@solana-program/token";
 import { getStakeInstructionAsync, getWithdrawInstructionAsync, getUnstakeInstructionAsync, getCancelUnstakeInstructionAsync, fetchMaybeUserStake, fetchStakeConfig } from "@/generated/staking";
 import { SKR_STAKING_PROGRAM, STAKE_CONFIG, STAKE_VAULT, GUARDIAN_POOL, SKR_MINT } from "./constants";
 import { rpc } from "./rpc";
@@ -72,22 +72,30 @@ export async function buildWithdrawIx(a: { user: Address }): Promise<Instruction
 }
 
 /**
- * The crank's instructions: the user's SKR account first (idempotent, the payer funds its rent), then the withdraw into it. Sprouts
- * stakes for the user, so that account may never have existed (10-05: the Saga's 5 SKR failed with AccountNotInitialized).
+ * The crank's instructions: the withdraw into the user's SKR account, nothing else. Sprouts stakes for the user, so that account may
+ * never have existed (10-05: the Saga's 5 SKR failed with AccountNotInitialized); the crank used to create it with the puller paying.
+ * 12-02 (rent C, owner ruling "User creates it when unstaking"): it never does now. The user's own withdraw creates it (withdraw/build,
+ * user-setup.ts plannedWithdrawSetup); when it is missing at delivery, crankWithdraw throws SkrAccountMissing and the row waits.
  */
-export async function buildCrankWithdrawIxs(a: { payer: TransactionSigner; user: Address }): Promise<Instruction[]> {
-  const ata = await skrAta(a.user);
-  return [
-    getCreateAssociatedTokenIdempotentInstruction({ payer: a.payer, ata, owner: a.user, mint: SKR_MINT }),
-    await buildWithdrawIx({ user: a.user }),
-  ];
+export async function buildCrankWithdrawIxs(a: { user: Address }): Promise<Instruction[]> {
+  return [await buildWithdrawIx({ user: a.user })];
 }
 
-/** The permissionless withdraw after the cooldown, sent by the puller as fee payer. Returns the signature. */
+/** 12-02 (rent C): the user's SKR account does not exist, so the withdraw cannot be delivered; the row stays open (runWithdrawCrank). */
+export class SkrAccountMissing extends Error {
+  constructor(user: string) {
+    super(`the SKR account of ${user} does not exist; the withdrawal waits for the user to create it`);
+    this.name = "SkrAccountMissing";
+  }
+}
+
+/** The permissionless withdraw after the cooldown, sent by the puller as fee payer. Returns the signature. Throws SkrAccountMissing (nothing sent) when the user's SKR account is missing. */
 export async function crankWithdraw(user: Address): Promise<string> {
+  const { value: account } = await rpc().getAccountInfo(await skrAta(user), { encoding: "base64", commitment: "confirmed" }).send();
+  if (!account) throw new SkrAccountMissing(user);
   const puller = await pullerSigner();
   const { value: { blockhash, lastValidBlockHeight } } = await rpc().getLatestBlockhash().send();
-  const ixs = await buildCrankWithdrawIxs({ payer: puller, user });
+  const ixs = await buildCrankWithdrawIxs({ user });
   const message = pipe(
     createTransactionMessage({ version: 0 }),
     (m) => setTransactionMessageFeePayerSigner(puller, m),

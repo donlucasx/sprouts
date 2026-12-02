@@ -12,7 +12,7 @@ vi.mock("@/lib/rpc", () => ({ rpc: () => ({
 
 import {
   ATA_RENT_LAMPORTS, SETUP_MAX, TOPUP_SETUP_MAX, SETUP_SOL_MARGIN, SETUP_MINTS, SETUP_MINTS_BY_ASSET, SetupRefused,
-  existingSetupMints, fitSetup, missingSetupMints, setupCreates, setupOrder, takeSetupPrefix, wireBytes,
+  existingSetupMints, WITHDRAW_SETUP_MINTS, fitSetup, missingSetupMints, setupCreates, setupOrder, takeSetupPrefix, wireBytes,
 } from "@/lib/user-setup";
 import { buildUserTransaction } from "@/lib/user-tx";
 import { buildApproveOnceIxs, buildRevokeDelegationIx, delegationPda } from "@/lib/subscriptions";
@@ -188,6 +188,18 @@ describe("takeSetupPrefix (the server mirror of the app's takeSetup)", () => {
     expect(await takeSetupPrefix([OTHER_IX, late], USER, 7)).toEqual([OTHER_IX, late]);
     const first = await create(HSOL);
     expect(await takeSetupPrefix([first, OTHER_IX, late], USER, 7)).toEqual([OTHER_IX, late]);
+  });
+});
+
+describe("takeSetupPrefix with the withdraw's mints (12-02, rent C, owner ruling)", () => {
+  it("the SKR withdraw peels only the user's own SKR create; the default (link, re-link, top-up) never peels SKR", async () => {
+    const skr = await create(SKR);
+    expect(await takeSetupPrefix([skr, OTHER_IX], USER, 1, WITHDRAW_SETUP_MINTS)).toEqual([OTHER_IX]);
+    expect(await takeSetupPrefix([skr, OTHER_IX], USER, 1)).toEqual([skr, OTHER_IX]);   // stays in the rest: the flow's own check refuses it
+    expect(await takeSetupPrefix([await create(STORE), OTHER_IX], USER, 1, WITHDRAW_SETUP_MINTS)).toHaveLength(2);   // a coin create is not the withdraw's
+    await expect(takeSetupPrefix([await create(SKR, { payer: OTHER }), OTHER_IX], USER, 1, WITHDRAW_SETUP_MINTS)).rejects.toThrow(SetupRefused);
+    await expect(takeSetupPrefix([skr, skr, OTHER_IX], USER, 1, WITHDRAW_SETUP_MINTS)).rejects.toThrow(SetupRefused);
+    await expect(takeSetupPrefix([skr, OTHER_IX], USER, 0, WITHDRAW_SETUP_MINTS)).rejects.toThrow(SetupRefused);
   });
 });
 

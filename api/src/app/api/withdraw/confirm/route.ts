@@ -13,6 +13,8 @@ import { sendPosted, waitConfirmed, settleUnconfirmed, STILL_WAITING, userAddres
 import { json } from "@/lib/json";
 import type { WithdrawalRow } from "@/db/types";
 import { SKR_STAKING_PROGRAM } from "@/lib/constants";
+import { ASSOCIATED_TOKEN_PROGRAM_ADDRESS } from "@solana-program/token";
+import { takeSetupPrefix, WITHDRAW_SETUP_MAX, WITHDRAW_SETUP_MINTS } from "@/lib/user-setup";
 import { withAppErrorLog } from "@/lib/failure-log";
 
 export const runtime = "nodejs";
@@ -41,16 +43,25 @@ async function postHandler(request: Request) {
   const owner = userAddress(user.seedVaultPubkey);
   let posted;
   try {
-    posted = verifyPostedTransaction({ base64: parsed.data.signedTransaction, feePayer: owner, programs: [SKR_STAKING_PROGRAM] });
+    posted = verifyPostedTransaction({ base64: parsed.data.signedTransaction, feePayer: owner, programs: [SKR_STAKING_PROGRAM, ASSOCIATED_TOKEN_PROGRAM_ADDRESS] });
   } catch (e) {
     return apiError("bad_transaction", { error: e instanceof Error ? e.message : String(e) }, { status: 400 }, lang);
+  }
+  // 12-02 (rent C, owner ruling): the one leading create of the user's own SKR account (payer = owner = the user) the build may add is
+  // peeled first, as the app does (sign.ts takeSetup); the unstake check below reads the rest unchanged, so any other associated-token
+  // instruction (another mint, another payer or owner, a second one, one after the unstake) stays in the rest and is refused there.
+  let rest: typeof posted.instructions;
+  try {
+    rest = await takeSetupPrefix(posted.instructions.map((ix) => ({ ...ix, program: ix.program as string, accounts: ix.accounts as string[] })), owner, WITHDRAW_SETUP_MAX, WITHDRAW_SETUP_MINTS) as typeof posted.instructions;
+  } catch {
+    return apiError("wrong_transaction", { error: "That is not an unstake." }, { status: 400 }, lang);
   }
   // K-I4: this very unstake already recorded (a retry after a lost answer): the same basket, nothing sent again.
   const had = await repo.withdrawalBySignature(posted.signature);
   if (had && had.userPubkey === user.seedVaultPubkey) return basket(had, null);
   if (await repo.pendingWithdrawal(user.seedVaultPubkey)) return apiError("basket_busy", { error: "One basket at a time." }, { status: 409 }, lang);
-  const ix = posted.instructions[0];
-  if (posted.instructions.length !== 1 || !same(ix.data.slice(0, 8), UNSTAKE_DISCRIMINATOR)) return apiError("wrong_transaction", { error: "That is not an unstake." }, { status: 400 }, lang);
+  const ix = rest[0];
+  if (rest.length !== 1 || ix.program !== SKR_STAKING_PROGRAM || !same(ix.data.slice(0, 8), UNSTAKE_DISCRIMINATOR)) return apiError("wrong_transaction", { error: "That is not an unstake." }, { status: 400 }, lang);
   if (!ix.accounts.includes(await userStakePda(owner))) return apiError("wrong_transaction", { error: "That unstake is for another position." }, { status: 400 }, lang);
   const { shares } = getUnstakeInstructionDataDecoder().decode(ix.data);
   const price = await sharePrice();

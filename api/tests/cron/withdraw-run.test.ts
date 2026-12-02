@@ -34,6 +34,36 @@ describe("runWithdrawCrank", () => {
     expect(repo.withdrawals.get("new")!.withdrawSignature).toBeNull();
   });
 
+  // 12-02 (rent C, owner ruling): the crank never creates the user's SKR account. Missing at delivery, the withdrawal waits (row open,
+  // retried next run), one asset_account_missing per user per day; no withdraw_failed and no founder card.
+  it("the user's SKR account missing: the row stays open (waiting), retried next run; one asset_account_missing a day, no withdraw_failed", async () => {
+    const repo = new MemoryRepo();
+    repo.withdrawals.set("a", row({ id: "a", userPubkey: "U1", hoursAgo: 49 }));
+    repo.withdrawals.set("b", row({ id: "b", userPubkey: "U2", hoursAgo: 50 }));
+    const missing = () => Object.assign(new Error("the SKR account of U1 does not exist"), { name: "SkrAccountMissing" });
+    let exists = false;
+    const alerts: unknown[] = [];
+    const chain = chainWith(4_800_000n, 50, async (user) => { if (user === "U1" && !exists) throw missing(); return `w-${user}`; });
+    const r = await runWithdrawCrank({ repo, now: NOW, chain, alert: async (c) => { alerts.push(c); } });
+    expect(r.waiting).toEqual(["a"]);
+    expect(r.failed).toEqual([]);
+    expect(r.cranked).toEqual(["b"]);
+    expect(repo.withdrawals.get("a")!.withdrawSignature).toBeNull();
+    expect(repo.withdrawals.get("a")!.skippedAt).toBeNull();
+    expect(repo.events.filter((e) => e.kind === "withdraw_failed")).toEqual([]);
+    expect(repo.events.filter((e) => e.kind === "asset_account_missing").map((e) => e.detail)).toEqual([{ stage: "withdraw", assets: ["SKR"], withdrawal: "a", day: "2026-09-29", key: "U1:withdraw:SKR" }]);
+    // a second run the same day: still waiting, no second event
+    const again = await runWithdrawCrank({ repo, now: new Date(NOW.getTime() + H), chain, alert: async (c) => { alerts.push(c); } });
+    expect(again.waiting).toEqual(["a"]);
+    expect(repo.events.filter((e) => e.kind === "asset_account_missing").length).toBe(1);
+    expect(alerts).toEqual([]);
+    // the user creates the account (their next withdraw, or any SKR received): the next run delivers
+    exists = true;
+    const done = await runWithdrawCrank({ repo, now: new Date(NOW.getTime() + 2 * H), chain });
+    expect(done.cranked).toEqual(["a"]);
+    expect(repo.withdrawals.get("a")!.withdrawSignature).toBe("w-U1");
+  });
+
   it("a failed crank is recorded and the rest continue", async () => {
     const repo = new MemoryRepo();
     repo.withdrawals.set("a", row({ id: "a", userPubkey: "U1", hoursAgo: 49 }));
@@ -89,7 +119,7 @@ describe("runWithdrawCrank", () => {
     const cranked: string[] = [];
     const chain = { ...chainWith(1n, 50, async (user) => { cranked.push(user); return "sig"; }), readPosition: async () => { reads++; return chainWith(1n, 50, async () => "x").readPosition(); } };
     const r = await runWithdrawCrank({ repo, now: NOW, chain, deadlineMs: Date.now() - 1 });
-    expect(r).toEqual({ cranked: [], failed: [], skipped: [], deferred: ["a", "b"] });
+    expect(r).toEqual({ cranked: [], failed: [], skipped: [], deferred: ["a", "b"], waiting: [] });
     expect(reads).toBe(0);
     expect(cranked).toEqual([]);
     expect(repo.events).toEqual([]);
@@ -114,7 +144,7 @@ describe("runWithdrawCrank", () => {
     const repo = new MemoryRepo();
     repo.withdrawals.set("a", row({ id: "a", userPubkey: "U1", hoursAgo: 49 }));
     const r = await runWithdrawCrank({ repo, now: NOW, chain: chainWith(1n, 50, async () => "sig"), deadlineMs: Date.now() + 60_000 });
-    expect(r).toEqual({ cranked: ["a"], failed: [], skipped: [], deferred: [] });
+    expect(r).toEqual({ cranked: ["a"], failed: [], skipped: [], deferred: [], waiting: [] });
   });
 });
 
