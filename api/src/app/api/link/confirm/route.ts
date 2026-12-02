@@ -6,13 +6,13 @@ import { z } from "zod";
 import { getRepo } from "@/db/repo";
 import { clientIp, rateLimited } from "@/lib/auth-guard";
 import { config } from "@/lib/config";
-import { APPROVE_ALL, delegationPda, usdcAta, waitForDelegation } from "@/lib/subscriptions";
+import { APPROVE_ALL, delegationPda, readDelegation, usdcAta, waitForDelegation } from "@/lib/subscriptions";
 import { leashPda } from "@/lib/leash";
 import { heliusAddAddress } from "@/lib/helius";
 import { verifyPostedTransaction } from "@/lib/verify-tx";
 import { rpc } from "@/lib/rpc";
 import { SUBSCRIPTIONS_PROGRAM, USDC_MINT } from "@/lib/constants";
-import { findSubscriptionAuthorityPda } from "@solana/subscriptions";
+import { REVOKE_DELEGATION_DISCRIMINATOR, findSubscriptionAuthorityPda } from "@solana/subscriptions";
 import { ASSOCIATED_TOKEN_PROGRAM_ADDRESS, TOKEN_PROGRAM_ADDRESS } from "@solana-program/token";
 import { errorText, isBlockhashExpiredSend, sendFailureDetail, sendFailureText } from "@/lib/redact";
 import { addressOrNull, linkOwner, withFailureLog } from "@/lib/failure-log";
@@ -83,6 +83,13 @@ async function confirm(request: Request) {
     if (posted.instructions.some((ix) => ix.program === TOKEN_PROGRAM_ADDRESS && !approveOk(ix))) return apiError("wrong_transaction", { error: "This approval is not the one Sprouts asked for. Nothing was linked; get a new code in the app." }, { status: 400 }, lang);
     const boundPda = address(link.delegationPda);
     if (!posted.instructions.some((ix) => ix.accounts.includes(boundPda))) return apiError("wrong_transaction", { error: "This approval is for another delegation. Get a new code in the app, then try again." }, { status: 400 }, lang);
+    // 12-02 (app-wide audit 1.8, Kimi 5; as relink/confirm, review I2): a wallet that already has a live delegation must revoke it in
+    // this same transaction, so a wallet never holds two live allowances (an old pre-leash one pays the puller directly, no floor).
+    if (existing && existing.delegationPda !== link.delegationPda) {
+      const old = address(existing.delegationPda);
+      const revokesOld = posted.instructions.some((ix) => ix.program === SUBSCRIPTIONS_PROGRAM && ix.data.length === 1 && ix.data[0] === Number(REVOKE_DELEGATION_DISCRIMINATOR) && ix.accounts[0] === wallet && ix.accounts[1] === old);
+      if (!revokesOld && (await readDelegation(old)).exists) return apiError("relink_keeps_old", { error: "This re-link does not revoke your current approval. Nothing was sent; start the re-link again." }, { status: 400 }, lang);
+    }
     try {
       await rpc().sendTransaction(posted.wire as Base64EncodedWireTransaction, { encoding: "base64", preflightCommitment: "confirmed" }).send();
     } catch (e) {

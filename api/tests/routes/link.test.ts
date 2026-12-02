@@ -289,6 +289,26 @@ describe("link flow", () => {
     expect((await repo.getWallet(WALLET))?.status).toBe("active");
   });
 
+  // 12-02 (app-wide audit 1.8, Kimi 5): as relink/confirm, a live old delegation must be revoked in the same transaction.
+  it("confirm refuses, unsent, a signed approval that leaves the wallet's live old delegation in place; the builder's own (with the revoke) links", async () => {
+    const c = await mintCode(repo);
+    // The approval is fetched before the wallet row exists, so the builder prepends no revoke
+    const t = await (await getTx(new Request(`http://x/api/link/${c.code}?wallet=${WALLET}`), { params: Promise.resolve({ code: c.code }) })).json();
+    await repo.addWallet({ pubkey: WALLET, userPubkey: "U", delegationPda: "11111111111111111111111111111112", dailyCapCents: 500 });
+    const signed = getBase64EncodedWireTransaction(await signTransaction([walletKeyPair.keyPair], getTransactionDecoder().decode(getBase64Encoder().encode(t.transaction))));
+    sendMock.mockClear();
+    const r = await confirm(new Request("http://x/api/link/confirm", { method: "POST", body: JSON.stringify({ code: c.code, wallet: WALLET, signedTransaction: signed }) }));
+    expect(r.status).toBe(400);
+    expect(await r.json()).toMatchObject({ code: "relink_keeps_old" });
+    expect(sendMock).not.toHaveBeenCalled();
+    // A new code fetched now: the builder sees the live delegation and revokes it in the same approval
+    const c2 = await mintCode(repo);
+    const t2 = await (await getTx(new Request(`http://x/api/link/${c2.code}?wallet=${WALLET}`), { params: Promise.resolve({ code: c2.code }) })).json();
+    const signed2 = getBase64EncodedWireTransaction(await signTransaction([walletKeyPair.keyPair], getTransactionDecoder().decode(getBase64Encoder().encode(t2.transaction))));
+    const r2 = await confirm(new Request("http://x/api/link/confirm", { method: "POST", body: JSON.stringify({ code: c2.code, wallet: WALLET, signedTransaction: signed2 }) }));
+    expect(r2.status).toBe(200);
+  });
+
   it("confirm accepts a signed approval that creates the USDC account first", async () => {
     const { readUsdcAtaExists } = await import("@/lib/subscriptions");
     (readUsdcAtaExists as unknown as { mockResolvedValueOnce: (v: unknown) => void }).mockResolvedValueOnce(false);
