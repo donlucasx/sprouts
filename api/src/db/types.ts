@@ -225,3 +225,23 @@ export function rulesRowToRules(r: RulesRow): Rules {
     allocation: { ...r.allocation },
   };
 }
+
+/**
+ * 12-03 (Supabase egress, Kimi scope 3): everything /api/me reads for one user, from one call (migration 0019 me_rows). Lists keep
+ * the per-table reads' order; `withdrawals` and `events` hold up to max + 1 rows, so more than `max` means "incomplete, read the table".
+ */
+export type MeRows = {
+  max: number;
+  eventKinds: readonly string[];
+  user: UserRow | null;
+  rules: RulesRow | null;
+  wallets: WalletRow[];
+  plantings: PlantingRow[];
+  hasPlanted: boolean;
+  legs: PlantingLegRow[];
+  withdrawals: WithdrawalRow[];
+  adjustments: StakeAdjustmentRow[];
+  events: EventRow[];
+  moves: MoveProposalRow[];
+  newestSwap: SwapRow | null;
+};

@@ -137,6 +137,29 @@ export class SupabaseRepo implements Repo {
     ).select().single(), walletRow);
   }
 
+  async meRows(userPubkey: string, eventKinds: readonly string[], max: number): Promise<T.MeRows | null> {
+    const { data, error } = await this.db.rpc("me_rows", { p_user: userPubkey, p_kinds: [...eventKinds], p_max: max });
+    if (error || !data || typeof data !== "object") return null;   // not deployed yet, or any failure: the caller reads per table
+    const d = data as Row;
+    const lists = ["wallets", "plantings", "legs", "withdrawals", "adjustments", "events", "moves"] as const;
+    if (d.v !== 1 || typeof d.has_planted !== "boolean" || !lists.every((k) => Array.isArray(d[k]))) return null;   // Kimi: a wrong shape never feeds rows
+    const arr = (k: (typeof lists)[number]) => d[k] as Row[];
+    return {
+      max, eventKinds,
+      user: d.user ? userRow(d.user as Row) : null,
+      rules: d.rules ? rulesRow(d.rules as Row) : null,
+      wallets: arr("wallets").map(walletRow),
+      plantings: arr("plantings").map(plantingRow),
+      hasPlanted: d.has_planted as boolean,
+      legs: arr("legs").map(legRow),
+      withdrawals: arr("withdrawals").map(withdrawalRow),
+      adjustments: arr("adjustments").map(stakeAdjustmentRow),
+      events: arr("events").map(eventRow),
+      moves: arr("moves").map(moveProposalRow),
+      newestSwap: d.newest_swap ? swapRow(d.newest_swap as Row) : null,
+    };
+  }
+
   async getWalletsAmong(pubkeys: string[]) {
     const out = new Map<string, T.WalletRow>();
     const keys = [...new Set(pubkeys.filter(Boolean))];

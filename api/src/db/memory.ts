@@ -188,6 +188,31 @@ export class MemoryRepo implements Repo {
     return this.wallets.get(pubkey) ?? null;
   }
 
+  /** Tests: the same bundle the SQL function builds, from this repo's own reads. `meRowsOff` makes it unavailable (the fallback path). */
+  meRowsOff = false;
+  async meRows(userPubkey: string, eventKinds: readonly string[], max: number): Promise<T.MeRows | null> {
+    if (this.meRowsOff) return null;
+    const plantings = await this.listConfirmedPlantings(userPubkey);
+    const statuses: T.MoveStatus[] = ["open", "dismissed", "expired", "done", "failed"];
+    const moves = (await Promise.all(statuses.map((s) => this.listMoveProposals(userPubkey, s)))).flat()
+      .sort((a, b) => (a.closedAt?.getTime() ?? -Infinity) - (b.closedAt?.getTime() ?? -Infinity) || a.ts.getTime() - b.ts.getTime());
+    // A snapshot, like the SQL call's answer: later writes to this repo never show through it.
+    return structuredClone({
+      max, eventKinds,
+      user: await this.getUser(userPubkey),
+      rules: await this.findRules(userPubkey),
+      wallets: await this.listWalletsOf(userPubkey),
+      plantings,
+      hasPlanted: await this.hasPlanted(userPubkey),
+      legs: plantings.length ? await this.plantingLegsFor(plantings.map((p) => p.id)) : [],
+      withdrawals: await this.listWithdrawals(userPubkey, max + 1),
+      adjustments: await this.listStakeAdjustments(userPubkey),
+      events: await this.listEvents(userPubkey, [...eventKinds] as T.EventKind[], max + 1),
+      moves,
+      newestSwap: (await this.listSwaps(userPubkey, 1))[0] ?? null,
+    });
+  }
+
   async getWalletsAmong(pubkeys: string[]) {
     const out = new Map<string, T.WalletRow>();
     for (const k of pubkeys) { const w = this.wallets.get(k); if (w) out.set(k, w); }

@@ -70,7 +70,10 @@ describe("read counts per request (perf 10-08)", () => {
     const first = { repo: c.total(), chain: chainCalls(), jupiter: vi.mocked(priceUsd).mock.calls.length };
     console.log(`/api/me 1st call: repo ${first.repo} ${JSON.stringify(c.calls)}, chain RPC ${first.chain}, Jupiter ${first.jupiter}`);
     expect(c.calls.plantingLegs ?? 0).toBe(0);
-    expect(c.calls.plantingLegsFor).toBe(1);
+    // 12-03 (egress, me_rows): the user's rows, legs included, come from one meRows call; no per-table read of them
+    expect(c.calls.meRows).toBe(1);
+    expect(c.calls.plantingLegsFor ?? 0).toBe(0);
+    for (const m of ["getUser", "listWalletsOf", "listConfirmedPlantings", "listWithdrawals", "listStakeAdjustments", "listEvents", "listMoveProposals", "openMoveProposal", "pendingWithdrawal", "hasPlanted", "listSwaps"]) expect([m, c.calls[m] ?? 0]).toEqual([m, 0]);
     c.reset(); vi.clearAllMocks();
     expect((await me(new Request("http://x/api/me", await auth()))).status).toBe(200);
     console.log(`/api/me 2nd call (memo warm): repo ${c.total()} ${JSON.stringify(c.calls)}, chain RPC ${chainCalls()}, Jupiter ${vi.mocked(priceUsd).mock.calls.length}`);

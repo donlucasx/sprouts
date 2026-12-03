@@ -4,6 +4,7 @@ import { withNetworkFee } from "@/lib/put-in";
 import { NextResponse } from "next/server";
 import { address } from "@solana/kit";
 import { getRepo } from "@/db/repo";
+import { withMeRows } from "@/db/me-rows";
 import { rulesRowToRules } from "@/db/types";
 import { requireSession, rateLimited } from "@/lib/auth-guard";
 import { readPosition } from "@/lib/staking";
@@ -45,7 +46,8 @@ async function answer(request: Request) {
   const lang = langOf(request);
   const session = await requireSession(request);
   if (session instanceof NextResponse) return session;
-  const repo = await getRepo();
+  // 12-03 (Supabase egress, Kimi scope 3): this user's rows in one call; any read it cannot answer exactly goes to the table (me-rows.ts).
+  const repo = await withMeRows(await getRepo(), session.pubkey);
   const user = await repo.getUser(session.pubkey);
   if (!user) return apiError("sign_in_first", { error: "Sign in first." }, { status: 401 }, lang);
 

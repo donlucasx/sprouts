@@ -57,6 +57,8 @@ export interface Repo {
   getWallet(pubkey: string): Promise<T.WalletRow | null>;
   /** 12-03 (egress, Kimi scope 1): the known wallets among these pubkeys, keyed by pubkey; one read per CLAIM_CHUNK pubkeys. */
   getWalletsAmong(pubkeys: string[]): Promise<Map<string, T.WalletRow>>;
+  /** 12-03: /api/me's per-user rows in one call (me-rows.ts); null when the call is unavailable or its answer is not version 1. */
+  meRows(userPubkey: string, eventKinds: readonly string[], max: number): Promise<T.MeRows | null>;
   listActiveWallets(): Promise<T.WalletRow[]>;
   listPausedWallets(): Promise<T.WalletRow[]>;
   /** Every status, so a revoked wallet stays visible in the app [A20]. */
