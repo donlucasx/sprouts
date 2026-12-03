@@ -17,7 +17,7 @@ export const ME_EVENT_KINDS: readonly string[] = [...new Set<string>([
 /** The longest list a per-user read asks for (withdrawals and withdraw_skipped events, 10,000); the call returns up to max + 1. */
 export const ME_MAX = 10_000;
 /** Method names that write: the first one used through the wrapper turns it off for the rest of the request. */
-const WRITES = /^(add|set|put|insert|update|upsert|transition|save|bump|claim|release|settle|store|clear|delete|revoke|take|bind|use|finish|cleanup|mark)/;
+export const WRITES = /^(add|set|put|insert|update|upsert|transition|save|bump|claim|release|settle|store|clear|delete|revoke|take|bind|use|finish|cleanup|mark)/;
 
 export async function withMeRows(base: Repo, userPubkey: string): Promise<Repo> {
   let b: T.MeRows | null = null;
@@ -31,7 +31,8 @@ export async function withMeRows(base: Repo, userPubkey: string): Promise<Repo> 
 
   const answers: Partial<Record<keyof Repo, (...args: never[]) => Promise<unknown>>> = {
     getUser: async (p: string) => (mine(p) ? rows.user : base.getUser(p)),
-    getRules: async (p: string) => (mine(p) && rows.rules ? rows.rules : base.getRules(p)),   // no row yet: the real read creates the defaults
+    // No row yet: the real read creates the defaults (a write), so the bundle is stale from here on (Kimi review M2).
+    getRules: async (p: string) => { if (mine(p) && rows.rules) return rows.rules; if (p === userPubkey) dirty = true; return base.getRules(p); },
     findRules: async (p: string) => (mine(p) ? rows.rules : base.findRules(p)),
     listWalletsOf: async (p: string) => (mine(p) ? rows.wallets : base.listWalletsOf(p)),
     hasPlanted: async (p: string) => (mine(p) ? rows.hasPlanted : base.hasPlanted(p)),

@@ -393,7 +393,8 @@ export class SupabaseRepo implements Repo {
     // Chunks of 100 ids keep the PostgREST URL short; the chunks run at once.
     const chunks: string[][] = [];
     for (let i = 0; i < ids.length; i += 100) chunks.push(ids.slice(i, i + 100));
-    const rows = (await Promise.all(chunks.map((c) => this.many(this.db.from("planting_legs").select().in("planting_id", c), legRow)))).flat();
+    // 12-03 (Kimi review M1): legs in (planting_id, asset) order, the order me_rows (0019) returns; before, no order (every planting has one leg today).
+    const rows = (await Promise.all(chunks.map((c) => this.many(this.db.from("planting_legs").select().in("planting_id", c).order("planting_id").order("asset"), legRow)))).flat();
     const byId = new Map<string, T.PlantingLegRow[]>();
     for (const r of rows) byId.set(r.plantingId, [...(byId.get(r.plantingId) ?? []), r]);
     return ids.flatMap((id) => byId.get(id) ?? []);

@@ -41,6 +41,7 @@ describe("read counts per request (perf 10-08)", () => {
     await repo.upsertUser({ seedVaultPubkey: U, sgtMint: "M", skrName: null });
     await repo.addWallet({ pubkey: "W", userPubkey: U, delegationPda: "D", dailyCapCents: 500 });
     await repo.addWallet({ pubkey: "W2", userPubkey: U, delegationPda: "D2", dailyCapCents: 500 });
+    await repo.saveRules(U, {});   // 12-03: a returning user has a rules row (a first read creates it, and then the per-table path runs)
     // 20 confirmed plantings over 5 days, alternating hSOL and cbBTC legs: 10 distinct (day, coin) prices.
     const today = dayOf(new Date());
     for (let i = 0; i < 20; i++) {

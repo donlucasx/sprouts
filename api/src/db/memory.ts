@@ -324,7 +324,7 @@ export class MemoryRepo implements Repo {
     return this.legs.filter((l) => l.plantingId === plantingId);
   }
   async plantingLegsFor(plantingIds: string[]) {
-    return plantingIds.flatMap((id) => this.legs.filter((l) => l.plantingId === id));
+    return plantingIds.flatMap((id) => this.legs.filter((l) => l.plantingId === id).sort((a, b) => (a.asset < b.asset ? -1 : a.asset > b.asset ? 1 : 0)));
   }
 
   /** Test seam (AMEND 10-04 s20, T3 review I3): the next insertPlanting fails after the planting row is written, as a Postgres legs/carry insert error would. One-shot. */

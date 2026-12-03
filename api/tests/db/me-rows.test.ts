@@ -1,7 +1,7 @@
 // 12-03 (Supabase egress, Kimi scope 3): the me_rows wrapper answers every per-user read exactly as the table reads do.
 import { describe, it, expect, beforeEach } from "vitest";
 import { MemoryRepo } from "@/db/memory";
-import { withMeRows, ME_EVENT_KINDS, ME_MAX } from "@/db/me-rows";
+import { withMeRows, ME_EVENT_KINDS, ME_MAX, WRITES } from "@/db/me-rows";
 import { PAUSE_EVENT_KINDS } from "@/domain/pause-cause";
 import { REMINDER_EVENT_KINDS, REMINDER_EVENT_LIMIT } from "@/lib/reminder-facts";
 import type { Repo } from "@/db/repo";
@@ -119,5 +119,22 @@ describe("withMeRows", () => {
   it("fetches every event kind the route's reads ask for, and the cap is the longest list asked", () => {
     for (const k of ["withdraw_skipped", ...PAUSE_EVENT_KINDS, "revoke_seen", ...REMINDER_EVENT_KINDS, "feedback_answer", "move_built"]) expect(ME_EVENT_KINDS).toContain(k);
     expect(ME_MAX).toBe(10_000);
+  });
+});
+
+describe("withMeRows review fixes (Kimi 12-03)", () => {
+  it("M2: a user with no rules row: getRules creates the defaults, and later reads go to the tables", async () => {
+    const repo = new MemoryRepo();
+    await repo.upsertUser({ seedVaultPubkey: U, sgtMint: "M", skrName: null });
+    const wrapped = await withMeRows(repo, U);
+    const created = await wrapped.getRules(U);
+    expect(await wrapped.findRules(U)).toEqual(created);
+  });
+
+  // L2: every repo method is either a known read or matches WRITES, so a new write cannot silently leave the bundle in use.
+  it("L2: every repo method is a known read or a write by name", () => {
+    const READS = new Set(["getUser", "listUsers", "keepalive", "getCronRun", "listStakeReplays", "getReconcileRun", "getSharedCache", "listSwapCheckRuns", "getRules", "findRules", "listManagedRules", "getWallet", "meRows", "getWalletsAmong", "listActiveWallets", "listPausedWallets", "listWalletsOf", "unplantedSwaps", "partsBySwap", "listSwaps", "skrCreditRaw", "listSentPlantings", "hasPlanted", "listPlantings", "listConfirmedPlantings", "plantingLegs", "plantingLegsFor", "plantingCarry", "listUnbookedConfirmed", "listStakeAdjustments", "watcherSpendMicrocents", "watcherCallsBy", "listWatcherCalls", "listEvents", "listEventsByKind", "topUpKinds", "getCoinDay", "getCoinDaysFor", "listCoinDays", "getSplitDay", "latestSplitDay", "listVenueDays", "listVenueHistory", "listFoundVenues", "openMoveProposal", "getMoveProposal", "listMoveProposals", "carryCreditRaw", "listUnrecordedRemainders", "peekLinkCode", "hasLinkInProgress", "withdrawalBySignature", "open", "pendingWithdrawal", "listWithdrawals", "dueWithdrawals", "openRow", "getSession"]);
+    const names = Object.getOwnPropertyNames(MemoryRepo.prototype).filter((n) => n !== "constructor" && typeof (MemoryRepo.prototype as never)[n] === "function");
+    expect(names.filter((n) => !READS.has(n) && !WRITES.test(n))).toEqual([]);
   });
 });

@@ -143,3 +143,17 @@ describe("the session memo while a sign-out is still writing (security review 12
     expect(await readSession(token)).toBeNull();
   });
 });
+
+describe("the session memo's pending count survives a clear (Kimi review M3)", () => {
+  it("clearSessionMemo during a write leaves the write counted: nothing kept until it ends", async () => {
+    const { clearSessionMemo, epoch, changingSessions } = await import("@/lib/session-memo");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const w = changingSessions(() => {}, () => gate);
+    clearSessionMemo();
+    expect(epoch.pending).toBe(1);
+    release();
+    await w;
+    expect(epoch.pending).toBe(0);
+  });
+});
