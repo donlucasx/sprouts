@@ -18,9 +18,7 @@ export type Session = { pubkey: string; tokenHash: string };
 export async function issueSession(pubkey: string, device: string, now: Date = new Date()): Promise<string> {
   const token = randomBytes(32).toString("base64url");
   // 12-03: a new sign-in on a device revokes that device's older session (putSession); this instance forgets the user's kept ones.
-  epoch.n++;
-  for (const [k, v] of kept) if (v.userPubkey === pubkey) kept.delete(k);
-  await (await getRepo()).putSession({ tokenHash: hashToken(token), userPubkey: pubkey, device, expiresAt: new Date(now.getTime() + SEVEN_DAYS_MS) });
+  await changingSessions(forgetUser(pubkey), async () => (await getRepo()).putSession({ tokenHash: hashToken(token), userPubkey: pubkey, device, expiresAt: new Date(now.getTime() + SEVEN_DAYS_MS) }));
   return token;
 }
 
@@ -31,7 +29,8 @@ export async function issueSession(pubkey: string, device: string, now: Date = n
  * SESSION_MEMO_MS (a known beta trade-off, like the per-instance rate limits).
  */
 export { SESSION_MEMO_MS, SESSION_MEMO_MAX, clearSessionMemo } from "./session-memo";
-import { SESSION_MEMO_MS, SESSION_MEMO_MAX, kept, epoch } from "./session-memo";
+import { SESSION_MEMO_MS, SESSION_MEMO_MAX, kept, epoch, changingSessions } from "./session-memo";
+const forgetUser = (pubkey: string) => () => { for (const [k, v] of kept) if (v.userPubkey === pubkey) kept.delete(k); };
 
 /** The Seeker behind a live token, or null: unknown, revoked, or past its seven days. */
 export async function readSession(token: string, now: Date = new Date()): Promise<Session | null> {
@@ -48,7 +47,7 @@ export async function readSession(token: string, now: Date = new Date()): Promis
   const s = await (await getRepo()).getSession(tokenHash);
   if (!s || s.revokedAt !== null || s.expiresAt.getTime() <= now.getTime()) return null;
   // A sign-out (or sign-in) on this instance while this read was in flight: answer from the row, but never keep it (security review 12-03).
-  if (epoch.n !== started) return { pubkey: s.userPubkey, tokenHash };
+  if (epoch.n !== started || epoch.pending > 0) return { pubkey: s.userPubkey, tokenHash };
   if (kept.size >= SESSION_MEMO_MAX) kept.delete(kept.keys().next().value as string);
   kept.set(tokenHash, { userPubkey: s.userPubkey, expiresAt: s.expiresAt, at: Date.now() });
   return { pubkey: s.userPubkey, tokenHash };
@@ -56,14 +55,10 @@ export async function readSession(token: string, now: Date = new Date()): Promis
 
 /** "Sign out": this session ends at once. */
 export async function signOut(tokenHash: string): Promise<void> {
-  epoch.n++;
-  kept.delete(tokenHash);
-  await (await getRepo()).revokeSession(tokenHash);
+  await changingSessions(() => { kept.delete(tokenHash); }, async () => (await getRepo()).revokeSession(tokenHash));
 }
 
 /** "Sign out of all devices": every session of this Seeker ends at once. */
 export async function signOutEverywhere(pubkey: string): Promise<void> {
-  epoch.n++;
-  for (const [k, v] of kept) if (v.userPubkey === pubkey) kept.delete(k);
-  await (await getRepo()).revokeAllSessions(pubkey);
+  await changingSessions(forgetUser(pubkey), async () => (await getRepo()).revokeAllSessions(pubkey));
 }

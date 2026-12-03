@@ -125,3 +125,21 @@ describe("the session memo and a sign-out during a read (security review 12-03)"
     expect(await readSession(token)).toBeNull();
   });
 });
+
+describe("the session memo while a sign-out is still writing (security review 12-03, second pass)", () => {
+  it("a read that starts after sign-out begins but before the revoke lands is not kept", async () => {
+    const repo = new MemoryRepo();
+    setRepoForTests(repo);
+    await repo.upsertUser({ seedVaultPubkey: "PUBKEY1", sgtMint: "DEV1", skrName: null });
+    const token = await issueSession("PUBKEY1", "DEV1");
+    const realRevoke = repo.revokeAllSessions.bind(repo);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    repo.revokeAllSessions = async (p: string) => { await gate; return realRevoke(p); };
+    const out = signOutEverywhere("PUBKEY1");
+    expect((await readSession(token))?.pubkey).toBe("PUBKEY1");   // the row is still live in the database
+    release();
+    await out;
+    expect(await readSession(token)).toBeNull();
+  });
+});
