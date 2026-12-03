@@ -64,6 +64,17 @@ export function withFailureLog<A extends unknown[]>(kind: Kind, step: string, wh
  * the redacted error text (200 characters), plus the signed-in user's key, never a body, header, token, email or name. The throw is
  * rethrown and a 5xx answer returned unchanged; a failed write never fails the request, and a hung one delays the answer by LOG_WAIT_MS at most.
  */
+/**
+ * 12-02: the cause behind a 5xx answer (e.g. which top-up step Jupiter's answer failed), kept off the wire: a route tags the Response
+ * it returns and withAppErrorLog stores it as the event's `reason`. Before, only the sentence the user saw was stored, so 22 SOL
+ * top-up refusals (11-23..12-01) could not be traced once Vercel's hour of logs was gone.
+ */
+const responseReasons = new WeakMap<Response, string>();
+export function withReason<R extends Response>(res: R, reason: string | undefined): R {
+  if (reason) responseReasons.set(res, reason.slice(0, 300));
+  return res;
+}
+
 export function withAppErrorLog<A extends unknown[]>(step: string, handler: (req: Request, ...rest: A) => Promise<Response>, who?: WhoFn<A>) {
   const sessionWho = async (req: Request): Promise<FailureWho> => {
     const header = req.headers.get("authorization") ?? "";
@@ -84,7 +95,8 @@ export function withAppErrorLog<A extends unknown[]>(step: string, handler: (req
     }
     if (res.status >= 500) {
       const error = redact(englishErrorOf(res) ?? String(((await res.clone().json().catch(() => ({}))) as { error?: unknown }).error ?? ""));   // P9: the English, whatever the user read
-      await boundedLog(recordFailure("app_error", step, { status: res.status, error }, whoOf({ status: res.status, error })));
+      const reason = responseReasons.get(res);
+      await boundedLog(recordFailure("app_error", step, { status: res.status, error, ...(reason ? { reason: redact(reason) } : {}) }, whoOf({ status: res.status, error })));
     }
     return res;
   };

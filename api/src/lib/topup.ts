@@ -387,7 +387,7 @@ const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 /** A refusal the app shows as it is (status 400 or 409), never a transaction. */
 export class TopUpRefused extends Error {
   /** `code` (11-27): the API_ERROR_CODES code the route answers with; topup_refused unless said (jupiter_busy for Jupiter's 429s). */
-  constructor(message: string, public status = 400, public code: ApiErrorCode = "topup_refused") {
+  constructor(message: string, public status = 400, public code: ApiErrorCode = "topup_refused", public reason?: string) {
     super(message);
     this.name = "TopUpRefused";
   }
@@ -416,7 +416,17 @@ export const TOPUP_COPY = {
  * 11-27 (item 4): Jupiter's rate limit (429 past JUPITER_TOPUP_RETRY_MS) is said as "busy" (503, code jupiter_busy), apart from a real
  * route or price problem; `other` is the refusal the step gave before. Any app shows the sentence as it came (it matches no top-up code).
  */
-const busyOr = (e: unknown, other: TopUpRefused): TopUpRefused => (isJupiterRateLimit(e) ? new TopUpRefused(TOPUP_COPY.busy, 503, "jupiter_busy") : other);
+const busyOr = (e: unknown, other: TopUpRefused): TopUpRefused => {
+  const why = e instanceof Error ? e.message : String(e);
+  return isJupiterRateLimit(e) ? new TopUpRefused(TOPUP_COPY.busy, 503, "jupiter_busy", why) : (other.reason ? other : new TopUpRefused(other.message, other.status, other.code, why));
+};
+
+/**
+ * 12-02: the pool sets a SOL top-up tries, in order. One ExactOut quote on both pools was refused intermittently (22 users saw
+ * "can't swap SOL to USDC" 11-23..12-01 while the same request passed minutes later); a refusal on one set now tries the next. Every
+ * set stays inside the programs checkTopUp (and the app's sign check) accept.
+ */
+export const TOPUP_SOL_DEX_TRIES: readonly (readonly string[])[] = [TOPUP_DEXES, ["Raydium CLMM"], ["Whirlpool"]];
 
 /** The confirm route's answers (api/topup/confirm). */
 export const TOPUP_CONFIRM = {
@@ -791,32 +801,48 @@ export async function topUpSourcesWithReasons(user: Address, solLamports: bigint
 async function buildSolTopUp(user: Address, cents: number, setup: TopUpSetupAsk, caps: TopUpCaps): Promise<{ transaction: string; usdcRaw: string; maxLamports: string }> {
   const outRaw = BigInt(cents) * 10_000n;
   const accounts = await topUpAccounts(user);
-  let quote;
-  try {
-    quote = await getQuote({ inputMint: WSOL_MINT, outputMint: USDC_MINT, amountRaw: outRaw, slippageBps: TOPUP_SLIPPAGE_BPS, swapMode: "ExactOut", maxAccounts: 20, dexes: TOPUP_DEXES });
-    checkQuoteMints(quote, { inputMint: WSOL_MINT, outputMint: USDC_MINT });
-  } catch (e) {
-    console.error(`topup: no quote for ${user} (${e instanceof Error ? e.message : String(e)})`);
-    throw busyOr(e, new TopUpRefused(TOPUP_COPY.noRouteFor("SOL"), 503));
-  }
-  const maxIn = BigInt(quote.otherAmountThreshold);
   const { value: balance } = await rpc().getBalance(user, { commitment: "confirmed" }).send();
-  if (BigInt(balance) < maxIn + SOL_RESERVE_LAMPORTS) throw new TopUpRefused(TOPUP_COPY.noSol(cents, maxIn, BigInt(balance)), 409);
-  let parsed;
-  try {
-    parsed = await getSwapInstructions({ quote, userPublicKey: user, wrapAndUnwrapSol: true, maxPriorityLamports: TOPUP_PRIORITY_LAMPORTS, useSharedAccounts: true });
-  } catch (e) {
-    console.error(`topup: no swap instructions for ${user} (${e instanceof Error ? e.message : String(e)})`);
-    throw busyOr(e, new TopUpRefused(TOPUP_COPY.noRouteFor("SOL"), 503));
+  // 12-02: each pool set in turn (TOPUP_SOL_DEX_TRIES); a Jupiter rate limit stops at once (busy), the low-SOL answer is final, any other
+  // refusal (no quote, no instructions, Jupiter's answer refused by checkTopUp) tries the next set. The last cause rides the error log.
+  const why: string[] = [];
+  let found: { maxIn: bigint; ixs: Instruction[] } | null = null;
+  for (const dexes of TOPUP_SOL_DEX_TRIES) {
+    const tag = dexes.join("+");
+    let quote;
+    try {
+      quote = await getQuote({ inputMint: WSOL_MINT, outputMint: USDC_MINT, amountRaw: outRaw, slippageBps: TOPUP_SLIPPAGE_BPS, swapMode: "ExactOut", maxAccounts: 20, dexes: [...dexes] });
+      checkQuoteMints(quote, { inputMint: WSOL_MINT, outputMint: USDC_MINT });
+    } catch (e) {
+      if (isJupiterRateLimit(e)) throw busyOr(e, new TopUpRefused(TOPUP_COPY.noRouteFor("SOL"), 503));
+      why.push(`${tag} quote: ${e instanceof Error ? e.message : String(e)}`);
+      continue;
+    }
+    const maxIn = BigInt(quote.otherAmountThreshold);
+    if (BigInt(balance) < maxIn + SOL_RESERVE_LAMPORTS) throw new TopUpRefused(TOPUP_COPY.noSol(cents, maxIn, BigInt(balance)), 409);
+    let parsed;
+    try {
+      parsed = await getSwapInstructions({ quote, userPublicKey: user, wrapAndUnwrapSol: true, maxPriorityLamports: TOPUP_PRIORITY_LAMPORTS, useSharedAccounts: true });
+    } catch (e) {
+      if (isJupiterRateLimit(e)) throw busyOr(e, new TopUpRefused(TOPUP_COPY.noRouteFor("SOL"), 503));
+      why.push(`${tag} instructions: ${e instanceof Error ? e.message : String(e)}`);
+      continue;
+    }
+    const ixs = [...parsed.computeBudget, ...parsed.setup, parsed.swap, ...(parsed.cleanup ? [parsed.cleanup] : [])];
+    try {
+      const plan = checkTopUp(ixs.map(toTopUpIx), { user, ...accounts, outRaw, allowV47: caps.allowV47 });
+      if (plan.wrapLamports > maxIn) throw new Error("Top-up refused: the wrap is above the quote's maximum");
+    } catch (e) {
+      why.push(`${tag} check: ${e instanceof Error ? e.message : String(e)}`);
+      continue;
+    }
+    found = { maxIn, ixs };
+    break;
   }
-  const ixs = [...parsed.computeBudget, ...parsed.setup, parsed.swap, ...(parsed.cleanup ? [parsed.cleanup] : [])];
-  try {
-    const plan = checkTopUp(ixs.map(toTopUpIx), { user, ...accounts, outRaw, allowV47: caps.allowV47 });
-    if (plan.wrapLamports > maxIn) throw new Error("Top-up refused: the wrap is above the quote's maximum");
-  } catch (e) {
-    console.error(`topup: Jupiter's answer for ${user} refused (${e instanceof Error ? e.message : String(e)})`);
-    throw new TopUpRefused(TOPUP_COPY.noRouteFor("SOL"), 503);
+  if (!found) {
+    console.error(`topup: no SOL route for ${user} (${why.join(" | ")})`);
+    throw new TopUpRefused(TOPUP_COPY.noRouteFor("SOL"), 503, "topup_refused", why.join(" | "));
   }
+  const { maxIn, ixs } = found;
   // Task 17a: the SOL rule, all or none: the swap's maximum + n x rent + SOL_RESERVE_LAMPORTS + 0.001 SOL.
   const creates = await plannedSetup(user, setup.rules, Math.min(setup.max, TOPUP_SETUP_MAX), (n) => BigInt(balance) >= maxIn + BigInt(n) * RENT + SOL_RESERVE_LAMPORTS + 1_000_000n);
   const transaction = await compileWithSetup(user, ixs, creates, (rest) => {

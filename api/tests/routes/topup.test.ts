@@ -120,10 +120,48 @@ describe("POST /api/topup/build (the SOL top-up's unsigned transaction)", () => 
   it("refuses Jupiter's answer when it pays someone else, before building anything", async () => {
     const bad = JSON.parse(JSON.stringify(fixture.swapInstructions));
     bad.cleanupInstruction.accounts[1].pubkey = "4wiD3N7FrBNJSmZUQDkGHM4CsvDrvyvx7G1FApLGEbJ1";
-    fetchMock.mockImplementationOnce(async () => new Response(JSON.stringify(fixture.quote))).mockImplementationOnce(async () => new Response(JSON.stringify(bad)));
-    const res = await call(build, {});
-    expect(res.status).toBe(503);
-    expect(simulateMock).not.toHaveBeenCalled();
+    // 12-02: every pool set the top-up tries (TOPUP_SOL_DEX_TRIES) gets the same bad answer
+    const real = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: { body?: string }) => (url.includes("/swap/v1/swap-instructions") ? new Response(JSON.stringify(bad)) : real(url, init)));
+    try {
+      const res = await call(build, {});
+      expect(res.status).toBe(503);
+      expect(simulateMock).not.toHaveBeenCalled();
+    } finally { fetchMock.mockImplementation(real); }
+  });
+
+  // 12-02: 22 users saw "can't swap SOL to USDC" 11-23..12-01 while the same request passed minutes later. A refusal on one pool set
+  // now tries the next (Raydium CLMM only, then Whirlpool only), and the cause of a final refusal rides the app_error event.
+  it("a refused answer on the first pool set retries on the next set and builds; the quotes asked name each set in turn", async () => {
+    const bad = JSON.parse(JSON.stringify(fixture.swapInstructions));
+    bad.cleanupInstruction.accounts[1].pubkey = "4wiD3N7FrBNJSmZUQDkGHM4CsvDrvyvx7G1FApLGEbJ1";
+    const dexes: string[] = [];
+    const real = fetchMock.getMockImplementation()!;
+    let n = 0;
+    fetchMock.mockImplementation(async (url: string, init?: { body?: string }) => {
+      if (url.includes("/swap/v1/quote")) dexes.push(new URL(url).searchParams.get("dexes") ?? "");
+      if (url.includes("/swap/v1/swap-instructions") && n++ === 0) return new Response(JSON.stringify(bad));
+      return real(url, init);
+    });
+    try {
+      const res = await call(build, {});
+      expect(res.status).toBe(200);
+      expect(dexes).toEqual(["Raydium CLMM,Whirlpool", "Raydium CLMM"]);
+    } finally { fetchMock.mockImplementation(real); }
+  });
+
+  it("when every pool set is refused, the 503 keeps the user's sentence and the app_error event carries each set's cause", async () => {
+    const real = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: { body?: string }) => (url.includes("/swap/v1/quote") ? new Response("boom", { status: 500 }) : real(url, init)));
+    const repo = new MemoryRepo();
+    setRepoForTests(repo);
+    try {
+      const res = await call(build, {});
+      expect(res.status).toBe(503);
+      expect((await res.json()).error).toMatch(/can't swap SOL to USDC right now/);
+      const ev = repo.events.filter((e) => e.kind === "app_error").at(-1)!;
+      expect(String((ev.detail as { reason?: string }).reason)).toMatch(/Raydium CLMM\+Whirlpool quote: .*\| Raydium CLMM quote: .*\| Whirlpool quote: /);
+    } finally { fetchMock.mockImplementation(real); }
   });
 
   // 11-27 (Kimi pace scope item 4): a 429 that outlasts the top-up's longer budget (4 retries, <= 8 s of waits) is its own "busy" line
@@ -171,8 +209,9 @@ describe("POST /api/topup/build (the SOL top-up's unsigned transaction)", () => 
   });
 
   it("a Jupiter 500 on the quote is still the usual 'no route' 503 (code topup_refused)", async () => {
-    fetchMock.mockImplementationOnce(async () => new Response("boom", { status: 500 }));
-    const res = await call(build, {});
+    const real = fetchMock.getMockImplementation()!;   // 12-02: every pool set's quote fails
+    fetchMock.mockImplementation(async (url: string, init?: { body?: string }) => (url.includes("/swap/v1/quote") ? new Response("boom", { status: 500 }) : real(url, init)));
+    const res = await call(build, {}).finally(() => fetchMock.mockImplementation(real));
     expect(res.status).toBe(503);
     const body = await res.json();
     expect(body.code).toBe("topup_refused");
@@ -180,8 +219,9 @@ describe("POST /api/topup/build (the SOL top-up's unsigned transaction)", () => 
   });
 
   it("refuses Jupiter's plain ExactOut route (the wallet among the AMM's accounts), before building anything", async () => {
-    fetchMock.mockImplementationOnce(async () => new Response(JSON.stringify(plain.quote))).mockImplementationOnce(async () => new Response(JSON.stringify(plain.swapInstructions)));
-    const res = await call(build, {});
+    const real = fetchMock.getMockImplementation()!;   // 12-02: every pool set answers the plain route
+    fetchMock.mockImplementation(async (url: string, init?: { body?: string }) => (url.includes("/swap/v1/quote") ? new Response(JSON.stringify(plain.quote)) : url.includes("/swap/v1/swap-instructions") ? new Response(JSON.stringify(plain.swapInstructions)) : real(url, init)));
+    const res = await call(build, {}).finally(() => fetchMock.mockImplementation(real));
     expect(res.status).toBe(503);
     expect(simulateMock).not.toHaveBeenCalled();
   });

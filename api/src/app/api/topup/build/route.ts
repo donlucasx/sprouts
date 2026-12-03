@@ -8,7 +8,7 @@ import { rateLimited, requireSession } from "@/lib/auth-guard";
 /** 12-02 (audit 1.6): top-up builds per user per minute (a person tries a few amounts and sources; never dozens). */
 const TOPUP_BUILD_LIMIT = 6;
 import { buildTopUp, topUpCapsFor, TopUpRefused, TOPUP_COPY, TOPUP_DEFAULT_CENTS, TOPUP_MAX_CENTS, TOPUP_MIN_CENTS } from "@/lib/topup";
-import { withAppErrorLog } from "@/lib/failure-log";
+import { withAppErrorLog, withReason } from "@/lib/failure-log";
 import { getRepo } from "@/db/repo";
 import { rulesRowToRules } from "@/db/types";
 import { TOPUP_SETUP_MAX } from "@/lib/user-setup";
@@ -45,7 +45,7 @@ async function postHandler(request: Request) {
     const setup = { max: parsed.data.setupMax ?? 0, rules: async () => rulesRowToRules(await (await getRepo()).getRules(session.pubkey)) };
     return NextResponse.json(await buildTopUp(address(session.pubkey), parsed.data.cents ?? TOPUP_DEFAULT_CENTS, inputMint === undefined ? undefined : address(inputMint), setup, topUpCapsFor(request)));
   } catch (e) {
-    if (e instanceof TopUpRefused) return apiError(e.code, { error: e.message }, { status: e.status }, lang);   // 11-27: jupiter_busy for Jupiter's 429s
+    if (e instanceof TopUpRefused) return withReason(apiError(e.code, { error: e.message }, { status: e.status }, lang), e.reason);   // 11-27: jupiter_busy for Jupiter's 429s; 12-02: the cause rides the error log
     console.error(`/api/topup/build: ${e instanceof Error ? e.message : String(e)}`);
     return apiError("topup_not_now", { error: TOPUP_COPY.notNow }, { status: 503 }, lang);
   }
