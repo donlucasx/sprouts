@@ -38,6 +38,11 @@ export const sharedPriceUsd = (mint: string): Promise<number | null> =>
   });
 export const sharedStoreRedeemRate = () => cached("storeRedeemRate", storeRedeemRate);
 export const sharedLeashConfig = () => cached("leashConfig", readLeashConfig);
-export const sharedLatestCoinDays = (repo: Repo, day: string) => cached(`latestCoinDays|${day}`, () => latestCoinDays(repo, day));
-export const sharedRateFacts = (repo: Repo, day: string) => cached(`rateFacts|${day}`, () => rateFacts(repo, day));
-export const sharedLatestVenueRows = (repo: Repo, day: string) => cached(`latestVenueRows|${day}`, () => latestVenueRows(repo, day));
+/**
+ * 12-03 (Supabase egress, Kimi scope 4): the day-keyed snapshot rows are written once by the daily run and only shown, so each
+ * instance keeps them DAY_ROWS_TTL_MS (was SHARED_TTL_MS, 2 min). At worst Home shows the run's new rows 10 minutes late.
+ */
+export const DAY_ROWS_TTL_MS = 600_000;
+export const sharedLatestCoinDays = (repo: Repo, day: string) => cached(`latestCoinDays|${day}`, () => latestCoinDays(repo, day), undefined, DAY_ROWS_TTL_MS);
+export const sharedRateFacts = (repo: Repo, day: string) => cached(`rateFacts|${day}`, () => rateFacts(repo, day), undefined, DAY_ROWS_TTL_MS);
+export const sharedLatestVenueRows = (repo: Repo, day: string) => cached(`latestVenueRows|${day}`, () => latestVenueRows(repo, day), undefined, DAY_ROWS_TTL_MS);

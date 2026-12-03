@@ -134,9 +134,12 @@ export async function bookSwap(a: { repo: Repo; tx: HeliusEnhancedTx; priceUsd: 
   for (const t of a.tx.events?.swap?.tokenInputs ?? []) parties.add(t.userAccount);
   for (const t of a.tx.events?.swap?.tokenOutputs ?? []) parties.add(t.userAccount);
   if (a.tx.events?.swap?.nativeInput) parties.add(a.tx.events.swap.nativeInput.account);
-  for (const pubkey of parties) {
-    if (!pubkey) continue;
-    const wallet = await a.repo.getWallet(pubkey);
+  // 12-03 (Supabase egress, Kimi scope 1): one read for every party (was one per party, ~29k a day), then the same first-match loop
+  // in the same party order. No party, no read.
+  const order = [...parties].filter(Boolean);
+  const known = order.length ? await a.repo.getWalletsAmong(order) : new Map<string, never>();
+  for (const pubkey of order) {
+    const wallet = known.get(pubkey) ?? null;
     if (!wallet || wallet.status === "revoked") continue;
     let legs = extractSwapLegs(a.tx, pubkey);
     if (!legs) continue;

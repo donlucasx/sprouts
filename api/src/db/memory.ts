@@ -188,6 +188,12 @@ export class MemoryRepo implements Repo {
     return this.wallets.get(pubkey) ?? null;
   }
 
+  async getWalletsAmong(pubkeys: string[]) {
+    const out = new Map<string, T.WalletRow>();
+    for (const k of pubkeys) { const w = this.wallets.get(k); if (w) out.set(k, w); }
+    return out;
+  }
+
   async listActiveWallets() {
     return [...this.wallets.values()].filter((w) => w.status === "active");
   }

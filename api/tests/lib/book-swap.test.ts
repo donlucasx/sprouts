@@ -367,3 +367,37 @@ describe("a verifier that corrects the out-leg (a transfer-fee token arrived sho
     expect(s.outAmount).toBe(51480);
   });
 });
+
+// 12-03 (Supabase egress, Kimi scope 1): one wallet read per transaction, the same first-match semantics.
+describe("bookSwap reads the parties' wallets once", () => {
+  it("one getWalletsAmong for all parties, no getWallet; it still books the known wallet", async () => {
+    const repo = await repoWithWallet();
+    let among = 0, single = 0;
+    const realAmong = repo.getWalletsAmong.bind(repo);
+    repo.getWalletsAmong = async (k: string[]) => { among++; return realAmong(k); };
+    repo.getWallet = async () => { single++; return null; };
+    const r = await bookSwap({ repo, tx: clone(), priceUsd: prices });
+    expect(r.booked).toBe(true);
+    expect(among).toBe(1);
+    expect(single).toBe(0);
+  });
+
+  it("a revoked party falls through to the next known one in party order", async () => {
+    const repo = await repoWithWallet();
+    await repo.addWallet({ pubkey: "FEEPAYER", userPubkey: "U", delegationPda: "D2", dailyCapCents: 500 });
+    await repo.setWalletStatus("FEEPAYER", "revoked");
+    const tx = clone();
+    tx.feePayer = "FEEPAYER";
+    const r = await bookSwap({ repo, tx, priceUsd: prices });
+    expect(r.booked && r.walletPubkey).toBe("WALLET");
+  });
+
+  it("no parties, no read", async () => {
+    const repo = await repoWithWallet();
+    let among = 0;
+    repo.getWalletsAmong = async () => { among++; return new Map(); };
+    const r = await bookSwap({ repo, tx: { signature: "S", timestamp: 1, type: "SWAP", feePayer: "", tokenTransfers: [] }, priceUsd: prices });
+    expect(r.booked).toBe(false);
+    expect(among).toBe(0);
+  });
+});

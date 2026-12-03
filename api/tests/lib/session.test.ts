@@ -59,3 +59,50 @@ describe("sessions (R84: opaque token, hashed at rest, seven days fixed, one per
     expect(await readSession(b)).toBeNull();
   });
 });
+
+// 12-03 (Supabase egress, Kimi scope 2): a live session is kept SESSION_MEMO_MS per instance.
+describe("the session memo", () => {
+  let repo: MemoryRepo;
+  beforeEach(async () => {
+    repo = new MemoryRepo();
+    setRepoForTests(repo);
+    await repo.upsertUser({ seedVaultPubkey: "PUBKEY1", sgtMint: "DEV1", skrName: null });
+  });
+
+  it("a second read inside the window costs no session read", async () => {
+    const token = await issueSession("PUBKEY1", "DEV1");
+    let reads = 0;
+    const real = repo.getSession.bind(repo);
+    repo.getSession = async (h: string) => { reads++; return real(h); };
+    expect((await readSession(token))?.pubkey).toBe("PUBKEY1");
+    expect((await readSession(token))?.pubkey).toBe("PUBKEY1");
+    expect(reads).toBe(1);
+  });
+
+  it("sign-out and sign-out-everywhere end the session on this instance at once", async () => {
+    const a = await issueSession("PUBKEY1", "DEV1");
+    const b = await issueSession("PUBKEY1", "DEV2");
+    const sa = await readSession(a);
+    await readSession(b);
+    await signOut(sa!.tokenHash);
+    expect(await readSession(a)).toBeNull();
+    expect((await readSession(b))?.pubkey).toBe("PUBKEY1");
+    await signOutEverywhere("PUBKEY1");
+    expect(await readSession(b)).toBeNull();
+  });
+
+  it("a session that expires inside the window is not served from the memo", async () => {
+    const token = await issueSession("PUBKEY1", "DEV1");
+    expect(await readSession(token)).not.toBeNull();
+    expect(await readSession(token, new Date(Date.now() + 8 * DAY_MS))).toBeNull();
+  });
+
+  it("a miss is never kept: a row that appears is read next time", async () => {
+    let reads = 0;
+    const real = repo.getSession.bind(repo);
+    repo.getSession = async (h: string) => { reads++; return real(h); };
+    expect(await readSession("unknown-token")).toBeNull();
+    expect(await readSession("unknown-token")).toBeNull();
+    expect(reads).toBe(2);
+  });
+});

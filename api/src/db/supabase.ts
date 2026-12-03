@@ -137,6 +137,18 @@ export class SupabaseRepo implements Repo {
     ).select().single(), walletRow);
   }
 
+  async getWalletsAmong(pubkeys: string[]) {
+    const out = new Map<string, T.WalletRow>();
+    const keys = [...new Set(pubkeys.filter(Boolean))];
+    for (let i = 0; i < keys.length; i += CLAIM_CHUNK) {
+      // A read error throws, as getWallet does (audit 1.9): the webhook must not read a blip as "not linked".
+      const { data, error } = await this.db.from("wallets").select().in("pubkey", keys.slice(i, i + CLAIM_CHUNK));
+      if (error) throw new Error(error.message);
+      for (const r of (data ?? []) as Row[]) { const w = walletRow(r); out.set(w.pubkey, w); }
+    }
+    return out;
+  }
+
   async getWallet(pubkey: string) {
     // 12-02 (audit 1.9): a read error throws; before, a blip read as "not linked" and the webhook dropped the swap without an event.
     const { data, error } = await this.db.from("wallets").select().eq("pubkey", pubkey).maybeSingle();

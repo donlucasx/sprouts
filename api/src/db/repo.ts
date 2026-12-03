@@ -55,6 +55,8 @@ export interface Repo {
 
   addWallet(w: { pubkey: string; userPubkey: string; delegationPda: string; dailyCapCents: number; webhookAdded?: boolean; linkModel?: T.LinkModel }): Promise<T.WalletRow>;
   getWallet(pubkey: string): Promise<T.WalletRow | null>;
+  /** 12-03 (egress, Kimi scope 1): the known wallets among these pubkeys, keyed by pubkey; one read per CLAIM_CHUNK pubkeys. */
+  getWalletsAmong(pubkeys: string[]): Promise<Map<string, T.WalletRow>>;
   listActiveWallets(): Promise<T.WalletRow[]>;
   listPausedWallets(): Promise<T.WalletRow[]>;
   /** Every status, so a revoked wallet stays visible in the app [A20]. */

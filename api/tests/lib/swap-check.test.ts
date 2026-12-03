@@ -72,7 +72,7 @@ const run = (r: SwapCheckReads, over: RunOver = {}) =>
   checkMissedSwaps({ repo: over.repo ?? repo, now: NOW, reads: r, exclude: over.exclude ?? new Set(), deadlineMs: over.deadlineMs ?? Infinity, hardStopMs: over.hardStopMs ?? Infinity, boundAt: over.boundAt, clock: over.clock ?? (() => 0), concurrency: over.concurrency, history: over.history });
 
 /** Only these reads may be called on the repo during a check; anything else (any write, getRules' default insert) is recorded. */
-const READS = new Set(["listActiveWallets", "getWallet", "listSwaps", "topUpKinds", "findRules"]);
+const READS = new Set(["listActiveWallets", "getWallet", "getWalletsAmong", "listSwaps", "topUpKinds", "findRules"]);
 function readOnly(r: MemoryRepo): { repo: Repo; other: string[] } {
   const other: string[] = [];
   const repo = new Proxy(r, {
