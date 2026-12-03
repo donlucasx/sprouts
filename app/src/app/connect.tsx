@@ -11,7 +11,7 @@ import { Card } from '@/components/Card'
 import { ThemedText } from '@/components/ThemedText'
 import { api, ApiError, type MeUsdcResponse } from '@/lib/api'
 import { makeSigner } from '@/lib/sign'
-import { linkErrorView, showStillStuck } from '@/lib/link-error'
+import { linkErrorView, showStillStuck, showWhatHappened } from '@/lib/link-error'
 import { QuestionCard } from '@/components/QuestionCard'
 import { useInvalidateMe, useMe } from '@/lib/me'
 import { newlyLinked } from '@/lib/newly-linked'
@@ -253,10 +253,10 @@ export default function Connect() {
         {error && errorFrom === 'phone' ? (
           <>
             {/* 11-08 (his Saga note): one help line, from the second failure. A wallet that closed opens What happened? in place
-                (with Message us inside); any other error keeps "Still stuck? Message us". */}
+                (with Message us inside), from the FIRST failure since 12-03 (his ruling); any other error keeps "Still stuck? Message us". */}
             <LinkError error={error} title={errorTitle} help={!canAsk && showStillStuck(failures)} />
             {canAsk && !confirming ? <Button title={t('home.tryAgain')} loading={approving} onPress={() => setConfirming(true)} style={{ alignSelf: 'flex-start' }} /> : null}
-            {canAsk && showStillStuck(failures) && !asked ? (
+            {canAsk && showWhatHappened(failures) && !asked ? (
               <Button title={t('link.stuck.ask')} kind="quiet" onPress={() => { setAsking(true); setAsked(true) }} style={{ alignSelf: 'flex-start' }} />
             ) : null}
             {asking ? <QuestionCard question="link_failed" onDone={() => setAsking(false)} /> : null}

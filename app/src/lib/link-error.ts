@@ -7,6 +7,12 @@ import { isSessionDropped, isWalletDeclined } from './wallet-errors'
 /** 11-08 (his Saga note: "Still stuck?" and "What happened?" together were too much): help shows from the second failure on this screen. */
 export const STILL_STUCK_AFTER = 2
 export const showStillStuck = (failures: number): boolean => failures >= STILL_STUCK_AFTER
+/**
+ * 12-03 (his ruling "Ask on the first drop + data"): a wallet that closed (a drop or a decline) offers "What happened?" from the
+ * FIRST failure. 265 users had a link drop 11-15..12-02 and 64% never tried again, so the second-failure rule meant almost nobody
+ * was asked (5 answers). Other errors keep "Still stuck?" from the second failure (11-08).
+ */
+export const showWhatHappened = (failures: number): boolean => failures >= 1
 
 /**
  * Copy C: what the link screen says when the phone's wallet ends a request without approving. Both wallets send a user's back gesture

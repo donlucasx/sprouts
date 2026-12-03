@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest'
 vi.mock('@/lib/session', () => ({ loadSession: async () => null }))
 import { ApiError } from '@/lib/api'
 import { SignRefused } from '@/lib/sign'
-import { showStillStuck, linkErrorView } from '@/lib/link-error'
+import { showStillStuck, showWhatHappened, linkErrorView } from '@/lib/link-error'
 
 const CLOSED = { title: 'Seed Vault closed before approving', body: 'Nothing was sent. Tap Try again and press Approve on the next screen.', ask: true }
 
@@ -30,5 +30,13 @@ describe('showStillStuck (his 11-08 Saga note)', () => {
     expect(showStillStuck(1)).toBe(false)
     expect(showStillStuck(2)).toBe(true)
     expect(showStillStuck(5)).toBe(true)
+  })
+})
+
+describe('showWhatHappened (12-03 ruling: ask on the first drop)', () => {
+  it('a wallet that closed offers What happened? from the first failure; Still stuck? keeps the second', () => {
+    expect(showWhatHappened(0)).toBe(false)
+    expect(showWhatHappened(1)).toBe(true)
+    expect(showStillStuck(1)).toBe(false)
   })
 })
