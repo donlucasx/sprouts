@@ -106,3 +106,22 @@ describe("the session memo", () => {
     expect(reads).toBe(2);
   });
 });
+
+describe("the session memo and a sign-out during a read (security review 12-03)", () => {
+  it("a read in flight when the user signs out never keeps the session", async () => {
+    const repo = new MemoryRepo();
+    setRepoForTests(repo);
+    await repo.upsertUser({ seedVaultPubkey: "PUBKEY1", sgtMint: "DEV1", skrName: null });
+    const token = await issueSession("PUBKEY1", "DEV1");
+    const real = repo.getSession.bind(repo);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    repo.getSession = async (h: string) => { const row = await real(h); await gate; return row; };
+    const inflight = readSession(token);
+    await signOutEverywhere("PUBKEY1");
+    release();
+    await inflight;
+    repo.getSession = real;
+    expect(await readSession(token)).toBeNull();
+  });
+});
